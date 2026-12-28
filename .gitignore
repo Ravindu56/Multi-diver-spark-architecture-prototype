@@ -47,6 +47,8 @@ results/resource_runs.csv.lock
 *.csv.lock.*
 *.out
 *.done
+# Claude Code worktrees (local, per-session checkouts)
+.claude/worktrees/
 # Image pipeline state (written by scripts/build_and_distribute_image.sh)
 scripts/.image-tag
 scripts/.image-manifest
