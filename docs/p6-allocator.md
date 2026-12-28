@@ -6,10 +6,14 @@ The rules are described in the header of `mpj_spark/resource_allocation/allocato
 
 ```bash
 python scripts/allocate_resources.py --workload kmeans --dataset-mb 100 --drivers 3 \
-    --iterations 20 --features 10 --k 5 --host-cores 2 --host-mem-mb 2700 \
+    --iterations 20 --features 10 --k 5 --host-cores 2 --host-mem-mb 2300 \
     --drivers-per-host 1 --compose-override alloc.json
 ALLOC_OVERRIDE=alloc.json ./scripts/bootstrap_stack.sh
 ```
+
+A 3072 MB VM had 2382 MB or more available before the November LogReg runs, hence 2300.
+`--record FILE` saves the input, prediction, model version, margins and limits.
+`COND=proposed ./scripts/p5_run_cell.sh A` does all of this for each configuration.
 
 `--services` must list every driver service of the cell. `bootstrap_stack.sh` stops if the
 override and the cell differ, and checks the limits on each service after the deploy.
@@ -67,6 +71,10 @@ Peak use includes page cache. A K-Means 50 MB container limited to 900 MB was OO
   (`results/p5-05/lr-grid/`). LogReg needs profiling runs with the Phase 5 runner before #52.
 - **K-Means 500 MB in Cell B is called feasible**, but the November pilots were OOM-killed there.
   One shard-sized driver fits its limit alone (1097 of 1344 MB); two per VM are untested.
+- **Most Swarm configurations are rejected with the current models.** With 2300 MB per VM, the
+  smallest limit it can give (1216 MB: Spark's heap floor plus 700 MB) does not fit two drivers
+  per VM, so all of Cell B is rejected. Cell A accepts K-Means and LogReg f200 only. #52 needs a
+  predictor trained on the Swarm runners first.
 - Whether the p95 CPU limit is better than a limit equal to the cores is not settled.
 - The `bootstrap_stack.sh` hook has not run on the real Swarm yet.
 - There is no profile-lookup layer, and out-of-range jobs use the predictor's widened upper

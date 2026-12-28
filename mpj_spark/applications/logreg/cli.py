@@ -47,6 +47,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help="Logging level for all ranks (default: INFO).",
     )
+    parser.add_argument(
+        "--sync-mode",
+        default="allreduce_mpi",
+        choices=["allreduce_mpi", "none"],
+        help="none = train each partition alone and merge the models once (Baseline 2).",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -76,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
             tol=args.tol,
             cores_override=args.cores,
             metrics_output_dir=args.output,
+            sync_mode=args.sync_mode,
         )
 
     if rank == 0:

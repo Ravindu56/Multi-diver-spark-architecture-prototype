@@ -209,6 +209,7 @@ def run_logreg_allreduce(
     seed: int = 42,
     cores_override: int | None = None,
     metrics_output_dir: str = "./metrics",
+    sync_mode: str = "allreduce_mpi",
 ) -> dict:
     """
     Multi-driver Logistic Regression with synchronous Allreduce gradient sync.
@@ -216,6 +217,11 @@ def run_logreg_allreduce(
     FIX (this commit): load_and_cache_rdd() now standardises features using
     global mean/std broadcast from rank 0, matching MLlib's default
     StandardScaler behaviour.
+
+    sync_mode="none" is the no-synchronisation baseline: the same solver, objective,
+    schedule and stop rule, but every rank trains on its own partition only and the models
+    are averaged once, by row count, after training. The one exchange before training is
+    the feature mean/std, so that the averaged weights share one feature space.
 
     Returns
     -------
@@ -232,8 +238,11 @@ def run_logreg_allreduce(
     from mpj_spark.applications.logreg.metrics import LogRegMetricsCollector
     from mpj_spark.applications.logreg.partition import partition_and_init_spark
     from mpj_spark.core.file_manager import remove_run_partitions
-    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI
+    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI, MODE_NONE
     from mpj_spark.utils.run_manifest import write_run_manifest
+
+    if sync_mode not in (MODE_ALLREDUCE_MPI, MODE_NONE):
+        raise ValueError(f"unsupported sync_mode {sync_mode!r} for this runner")
 
     t_total_start = time.perf_counter()
     collector = LogRegMetricsCollector(rank=rank, output_dir=metrics_output_dir)
@@ -259,6 +268,13 @@ def run_logreg_allreduce(
     comm.Barrier()
     logger.info("[rank %d] Barrier passed — starting epoch loop", rank)
 
+    # Without synchronisation each rank is alone in its communicator.
+    train_comm, train_rank, train_size = comm, rank, size
+    if sync_mode == MODE_NONE:
+        from mpi4py import MPI
+
+        train_comm, train_rank, train_size = MPI.COMM_SELF, 0, 1
+
     prev_loss = float("inf")
     converged = False
     epoch = 0
@@ -276,7 +292,7 @@ def run_logreg_allreduce(
         # Step 5a — gradient Allreduce + weight update (MPI)
         t_sync = time.perf_counter()
         w, global_grad = allreduce_gradients(
-            comm, size, w, grad_local, learning_rate=lr_t, reg_param=reg_param
+            train_comm, train_size, w, grad_local, learning_rate=lr_t, reg_param=reg_param
         )
         sync_time_s = time.perf_counter() - t_sync
 
@@ -289,7 +305,7 @@ def run_logreg_allreduce(
         # Step 5c — loss Allreduce + convergence broadcast (MPI)
         t_sync = time.perf_counter()
         converged, global_loss = allreduce_loss_and_check(
-            comm, rank, size, local_loss, prev_loss, tol, epoch
+            train_comm, train_rank, train_size, local_loss, prev_loss, tol, epoch
         )
         sync_time_s += time.perf_counter() - t_sync
 
@@ -328,8 +344,18 @@ def run_logreg_allreduce(
                 logger.info("Converged at epoch %d (tol=%.1e)", epoch + 1, tol)
             break
 
+    if sync_mode == MODE_NONE:
+        # Post-hoc aggregation; part of the job time, including the wait for slower ranks.
+        w = comm.allreduce(w * n_local) / comm.allreduce(n_local)
+
     total_time_s = time.perf_counter() - t_total_start
     local_rows = data_rdd.count()
+
+    # Loss of the returned model over all rows. Outside total_time_s: reporting, not training.
+    if sync_mode == MODE_NONE:
+        local_loss = compute_local_loss(data_rdd, w, local_rows)
+    rows_used = comm.allreduce(local_rows)
+    final_loss = comm.allreduce(local_loss * local_rows) / rows_used
 
     collector.record_run(
         total_time_s=total_time_s,
@@ -339,11 +365,11 @@ def run_logreg_allreduce(
         num_ranks=size,
         learning_rate=learning_rate,
         tol=tol,
+        final_loss=final_loss,
     )
     collector.to_csv()
     collector.to_json()
 
-    rows_used = comm.allreduce(local_rows)
     data_rdd.unpersist()
     spark.stop()
     comm.Barrier()  # every rank is done reading its partition
@@ -352,7 +378,7 @@ def run_logreg_allreduce(
         write_run_manifest(
             metrics_output_dir,
             app="logreg",
-            sync_mode=MODE_ALLREDUCE_MPI,
+            sync_mode=sync_mode,
             input_file=input_file,
             num_drivers=size,
             rows_used=rows_used,
@@ -373,5 +399,6 @@ def run_logreg_allreduce(
             "epochs_run": epoch + 1,
             "converged": converged,
             "total_time_s": round(total_time_s, 4),
+            "final_loss": final_loss,
         },
     }

@@ -138,3 +138,13 @@ def test_policy_is_configurable():
 def test_invalid_host_budget_is_rejected(kwargs):
     with pytest.raises(ValueError, match="HostBudget"):
         HostBudget(**{"cores": 4, "mem_mb": 4000, "drivers": 2, **kwargs})
+
+
+def test_record_holds_everything_needed_to_trace_the_decision():
+    allocator = ResourceAllocator(FakePredictor([2.0, 2.4]))
+    record = allocator.record(JOB, BIG_HOST, allocator.allocate(JOB, BIG_HOST))
+    assert record["job"]["dataset_mb"] == 100
+    assert record["host"] == {"cores": 32, "mem_mb": 64000, "drivers": 2}
+    assert record["policy"]["mem_safety"] == 1.10
+    assert record["allocation"]["prediction"]["mem_mb_peak_max_upper"] == 2000
+    assert "model_version" in record["allocation"]["prediction"]
