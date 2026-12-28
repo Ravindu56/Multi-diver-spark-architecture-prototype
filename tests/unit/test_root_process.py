@@ -233,6 +233,7 @@ class TestRunLogregAllreduce:
                         "weights": w,
                         "intercept": 0.1 * wid,
                         "row_count": 100,
+                        "loss_start": 0.5,
                     }
                 )
 
@@ -273,6 +274,7 @@ class TestRunLogregAllreduce:
                     "weights": [0.0] * FEAT,
                     "intercept": 0.0,
                     "row_count": 100,
+                    "loss_start": 0.5,
                 }
             )
             up_q.put(
@@ -282,6 +284,7 @@ class TestRunLogregAllreduce:
                     "weights": [2.0] * FEAT,
                     "intercept": 0.0,
                     "row_count": 100,
+                    "loss_start": 0.5,
                 }
             )
         result = run_logreg_allreduce(up_q, down_q, 2, 1, FEAT)

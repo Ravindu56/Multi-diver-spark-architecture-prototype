@@ -9,14 +9,18 @@ import threading
 import time
 from datetime import UTC
 
+import numpy as np
 from mpi4py import MPI
 
 from mpj_spark.core.sync_modes import (
+    MODE_ALLREDUCE_MPI,
     MODE_GOSSIP,
     MODE_HYBRID_PS_ALLREDUCE,
+    MODE_NONE,
     MODE_PS_ASYNC,
     MODE_PS_SYNC_FEDAVG_MPI,
     MODE_PS_SYNC_FEDAVG_QUEUE,
+    check_supported,
     normalize_sync_mode,
 )
 
@@ -25,8 +29,8 @@ TAG_RESULT = 20
 TAG_TIMING = 21
 TAG_ALLREDUCE_UP = 30
 TAG_ALLREDUCE_DOWN = 31
-TAG_REASSIGN_BCAST = 40
-TAG_REASSIGN_STATS = 41
+TAG_SCORE_MODEL = 42
+TAG_SCORE_RESULT = 43
 TAG_READY = 50
 TAG_GO = 60
 
@@ -57,7 +61,6 @@ def run_logreg_allreduce_mpi(
     num_features: int,
 ) -> dict:
     """Root-side MPI coordinator for per-iteration FedAvg weight synchronisation (Point-to-Point legacy)."""
-    import numpy as np
 
     print(
         f"  [LogReg Allreduce MPI] Starting — {num_workers} workers × {num_iterations} iterations"
@@ -86,6 +89,7 @@ def run_logreg_allreduce_mpi(
 
         payload = {
             "type": "avg_weights",
+            "global_loss": sum(m["loss_start"] * m["row_count"] for m in msgs) / total_rows,
             "iteration": iteration,
             "weights": final_weights,
             "intercept": final_intercept,
@@ -119,12 +123,7 @@ def run_root_mpi(
     kmeans_k=3,
     kmeans_iter=20,
     baseline_threads=None,
-    use_gossip=False,
-    gossip_threshold=1e-3,
-    gossip_max_rounds=10,
-    gossip_fanout=2,
-    use_global_seed=True,
-    use_reassign=True,
+    gossip_fanout=None,
     logreg_iter=10,
     logreg_reg_param=0.01,
     logreg_features=10,
@@ -140,9 +139,8 @@ def run_root_mpi(
         num_workers = size - 1
 
     sync_mode = normalize_sync_mode(sync_mode)
+    check_supported(app, sync_mode)
 
-    do_seed = use_global_seed and use_gossip and app == "kmeans"
-    do_reassign = use_reassign and use_gossip and app == "kmeans"
     do_logreg_allreduce_p2p = app == "logreg" and sync_mode == MODE_PS_SYNC_FEDAVG_QUEUE
     # LogReg and K-Means share the same root-side parameter servers (async / hybrid scalar).
     ps_app = app in ("logreg", "kmeans")
@@ -152,39 +150,30 @@ def run_root_mpi(
     do_logreg_hybrid = ps_app and sync_mode == MODE_HYBRID_PS_ALLREDUCE
     do_logreg_gossip = app == "logreg" and sync_mode == MODE_GOSSIP
 
-    from mpj_spark.config import DATA_DIR, TOTAL_CORES
+    from mpj_spark.config import SHARED_STORAGE_PATH, TOTAL_CORES
+    from mpj_spark.core.file_manager import new_run_id, remove_run_partitions
     from mpj_spark.core.key_value import KeyValueStructure
     from mpj_spark.core.root_process import (
         _print_comparison,
         _print_timing_summary,
         aggregate_kmeans_results,
         aggregate_logreg_results,
-        compute_global_seed_centres,
         dynamic_partition,
     )
     from mpj_spark.utils.dev_logger import DevLogger
+    from mpj_spark.utils.run_manifest import write_run_manifest
 
     logger = DevLogger(worker_id="root-mpi")
 
-    agg_mode = (
-        f"Adaptive Gossip (threshold={gossip_threshold}, max_rounds={gossip_max_rounds})"
-        if (use_gossip and app == "kmeans")
-        else "Batch Hungarian"
-        if app == "kmeans"
-        else f"Native MPI FedAvg ({logreg_iter} iters)"
-        if (app == "logreg" and sync_mode == MODE_PS_SYNC_FEDAVG_MPI)
-        else f"Native MPI FedAvg ({logreg_iter} iters)"
-        if (app == "logreg" and sync_mode == MODE_PS_SYNC_FEDAVG_MPI)
-        else f"Decentralized Gossip ({logreg_iter} rounds)"
-        if (app == "logreg" and sync_mode == MODE_GOSSIP)
-        else f"Hybrid PS+Allreduce ({logreg_iter} iters)"
-        if (app == "logreg" and sync_mode == MODE_HYBRID_PS_ALLREDUCE)
-        else f"Async Parameter Server ({logreg_iter} rounds, FedAsync)"
-        if (app == "logreg" and sync_mode == MODE_PS_ASYNC)
-        else f"Allreduce FedAvg MPI ({logreg_iter} iters)"
-        if app == "logreg"
-        else "N/A"
-    )
+    agg_mode = {
+        MODE_NONE: "No sync, merged after training",
+        MODE_ALLREDUCE_MPI: "Allreduce every iteration",
+        MODE_PS_SYNC_FEDAVG_MPI: "Native MPI FedAvg",
+        MODE_PS_SYNC_FEDAVG_QUEUE: "FedAvg through the root",
+        MODE_GOSSIP: "Decentralized Gossip",
+        MODE_HYBRID_PS_ALLREDUCE: "Hybrid PS+Allreduce",
+        MODE_PS_ASYNC: "Async Parameter Server (FedAsync)",
+    }[sync_mode]
 
     title_extra = ""
     if app == "logreg":
@@ -193,9 +182,10 @@ def run_root_mpi(
             f"  Aggregation : {agg_mode}  [sync_mode={sync_mode}]"
         )
     elif app == "kmeans":
-        cf = f"  Global Seed    : {'ON' if do_seed else 'OFF'}\n  Re-assign Pass : {'ON' if do_reassign else 'OFF'}"
-        cf = f"  Global Seed    : {'ON' if do_seed else 'OFF'}\n  Re-assign Pass : {'ON' if do_reassign else 'OFF'}"
-        title_extra = f"  k={kmeans_k}  max_iter={kmeans_iter}\n  Aggregation : {agg_mode}\n{cf}"
+        title_extra = (
+            f"  k={kmeans_k}  max_iter={kmeans_iter}\n"
+            f"  Aggregation : {agg_mode}  [sync_mode={sync_mode}]"
+        )
 
     _hdr(
         f"MPJ-Spark Multi-Driver [MPI]  |  app={app}  |  workers={num_workers}\n"
@@ -208,24 +198,9 @@ def run_root_mpi(
     )
     print(f"  Core budget : local[{cores}]  ({TOTAL_CORES} total ÷ {num_workers} workers)")
 
-    seed_centres = None
-    seed_time = None
-    if do_seed:
-        _phase("0", "Computing global seed centroids (isolated subprocess)")
-        t_seed = time.perf_counter()
-        seed_centres = compute_global_seed_centres(
-            input_file=input_file,
-            k=kmeans_k,
-            total_cores=TOTAL_CORES,
-            sample_fraction=0.05,
-            seed=42,
-        )
-        seed_time = time.perf_counter() - t_seed
-        _ok(f"Global seed centroids ready ({seed_time:.3f}s)")
-
     _phase(1, "Partitioning dataset")
     t_load_start = time.perf_counter()
-    partition_paths = dynamic_partition(input_file, num_workers, DATA_DIR)
+    partition_paths = dynamic_partition(input_file, num_workers, SHARED_STORAGE_PATH, new_run_id())
     load_time = time.perf_counter() - t_load_start
     _ok(f"Split into {num_workers} partitions ({load_time:.3f}s)")
 
@@ -236,7 +211,6 @@ def run_root_mpi(
         "kmeans_k": kmeans_k,
         "kmeans_max_iter": kmeans_iter,
         "num_workers": num_workers,
-        "seed_centres": seed_centres,
         "sync_mode": sync_mode,
         "logreg_iter": logreg_iter,
         "logreg_reg_param": logreg_reg_param,
@@ -249,7 +223,6 @@ def run_root_mpi(
         w_rank = i + 1
         cfg = {**worker_cfg_base, "partition_path": partition_paths[i], "worker_id": i}
         comm.send(cfg, dest=w_rank, tag=TAG_CONFIG)
-        _info(f"Config sent to rank {w_rank} (worker {i} | {partition_paths[i]})")
         _info(f"Config sent to rank {w_rank} (worker {i} | {partition_paths[i]})")
 
     _phase("3a", "Waiting for JVM-ready signals from all workers")
@@ -341,27 +314,26 @@ def run_root_mpi(
         )
 
     _phase(4, "Collecting results from worker ranks")
-    worker_results = []
+    results_by_worker = {}
     worker_timings = []
-    errors = []
 
-    for i in range(num_workers):
-        w_rank = i + 1
-        res = comm.recv(source=w_rank, tag=TAG_RESULT)
-        timing = comm.recv(source=w_rank, tag=TAG_TIMING)
-        if res.get("status") == "success":
-            worker_results.append(res.get("result"))
-        else:
-            errors.append(res)
-            print(f"  ✗  Worker rank {w_rank} (worker {i}) FAILED: {res.get('error')}")
-        worker_timings.append(timing)
+    # Accept results in any order. A failed worker can leave the others blocked in a
+    # collective, so waiting for ranks in turn could wait forever. The caller turns this
+    # SystemExit into an MPI abort, which also ends the blocked ranks.
+    for _ in range(num_workers):
+        res = comm.recv(source=MPI.ANY_SOURCE, tag=TAG_RESULT)
+        i = res["worker_id"]
+        if res.get("status") != "success":
+            print(f"  ✗  Worker rank {i + 1} (worker {i}) FAILED: {res.get('error')}")
+            print("  A worker failed. Aborting.")
+            remove_run_partitions(partition_paths[0])
+            # Non-zero exit so scripts can tell a failed run from a pass.
+            raise SystemExit(1)
+        results_by_worker[i] = res.get("result")
+        worker_timings.append(comm.recv(source=i + 1, tag=TAG_TIMING))
+    worker_results = [results_by_worker[i] for i in range(num_workers)]
 
     proc_time = time.perf_counter() - t_proc_start
-
-    if errors:
-        print(f"  {len(errors)} worker(s) failed. Aborting.")
-        # Non-zero exit so scripts (sync_eval, benchmarks) can tell a failed run from a pass.
-        raise SystemExit(1)
 
     _ok(f"All {num_workers} workers completed")
 
@@ -385,27 +357,11 @@ def run_root_mpi(
             print(f"    {word:<22} {count:>12,}")
 
     elif app == "kmeans":
-        if use_gossip:
-            from mpj_spark.core.gossip_aggregator import GossipAggregator
-            from mpj_spark_mpi import MpiRootFanoutQueue
-
-            gossip_q = MpiRootFanoutQueue(tag=TAG_ALLREDUCE_UP, num_workers=num_workers)
-            gagg = GossipAggregator(
-                num_workers=num_workers,
-                convergence_threshold=gossip_threshold,
-                max_rounds=gossip_max_rounds,
-                initial_fanout=gossip_fanout,
-                verbose=True,
-            )
-            agg = gagg.aggregate(
-                gossip_q,
-                timeout_per_worker=120.0,
-                seed_centres=seed_centres,
-            )
-            gossip_info = agg
-            _ok(f"Gossip done rounds={agg['rounds_run']} converged={agg['converged']}")
-        else:
-            agg = aggregate_kmeans_results(worker_results)
+        agg = aggregate_kmeans_results(worker_results)
+        if sync_mode == MODE_PS_ASYNC and allreduce_result is not None:
+            # The server's model is the final one; workers hold older copies of it.
+            k, d = len(agg["centres"]), len(agg["centres"][0])
+            agg["centres"] = np.reshape(allreduce_result["weight_vector"], (k, d)).tolist()
 
         _info(f"Total rows : {agg['total_rows']:,}")
         _info(f"Total WCSS : {agg['total_wcss']:.4f}")
@@ -430,43 +386,46 @@ def run_root_mpi(
         _info(f"Agg mode         : {agg['agg_mode']} [sync_mode={sync_mode}]")
 
     agg_time = time.perf_counter() - t_agg_start
-    reassign_time = None
 
-    if do_reassign and agg is not None and app == "kmeans":
-        _phase("5b", "Re-assignment pass — exact global centroid correction")
-        t_reassign = time.perf_counter()
-        gossip_centres = agg["centres"]
-        k_val = len(gossip_centres)
-        d_val = len(gossip_centres[0])
+    # Untimed: every mode is judged on its one final model over all rows.
+    if agg is not None:
+        model = {key: agg[key] for key in ("centres", "weight_vector", "intercept") if key in agg}
+        for w_rank in range(1, num_workers + 1):
+            comm.send(model, dest=w_rank, tag=TAG_SCORE_MODEL)
+        scores = [comm.recv(source=r, tag=TAG_SCORE_RESULT) for r in range(1, num_workers + 1)]
+        if app == "kmeans":
+            agg["total_wcss"] = sum(s["wcss"] for s in scores)
+            print("\n  Final model scored on all rows")
+            _info(f"Total WCSS : {agg['total_wcss']:.4f}")
+        else:
+            rows = sum(s["row_count"] for s in scores)
+            agg["global_loss"] = sum(s["loss"] * s["row_count"] for s in scores) / rows
+            agg["global_accuracy"] = sum(s["correct"] for s in scores) / rows
+            print("\n  Final model scored on all rows")
+            _info(f"Global loss      : {agg['global_loss']:.6f}")
+            _info(f"Global accuracy  : {agg['global_accuracy']:.4f}")
 
-        for i in range(num_workers):
-            w_rank = i + 1
-            comm.send(
-                {"type": "reassign", "centres": gossip_centres}, dest=w_rank, tag=TAG_REASSIGN_BCAST
-            )
+    remove_run_partitions(partition_paths[0])
+    write_run_manifest(
+        results_dir,
+        app=app,
+        sync_mode=None if app == "wordcount" else sync_mode,
+        input_file=input_file,
+        num_drivers=num_workers,
+        rows_used=agg["total_rows"] if agg else None,
+        params={
+            "cores_per_driver": cores,
+            **({"k": kmeans_k, "max_iter": kmeans_iter} if app == "kmeans" else {}),
+            **(
+                {"max_iter": logreg_iter, "reg": logreg_reg_param, "features": logreg_features}
+                if app == "logreg"
+                else {}
+            ),
+            **({"gossip_fanout": gossip_fanout} if sync_mode == MODE_GOSSIP else {}),
+        },
+    )
 
-        import numpy as np
-
-        all_sums = np.zeros((k_val, d_val))
-        all_counts = np.zeros(k_val, dtype=np.int64)
-        total_rows = 0
-        for i in range(num_workers):
-            w_rank = i + 1
-            msg = comm.recv(source=w_rank, tag=TAG_REASSIGN_STATS)
-            for j in range(k_val):
-                all_sums[j] += np.array(msg["cluster_sums"][j])
-                all_counts[j] += msg["cluster_counts"][j]
-            total_rows += msg["row_count"]
-
-        corrected = [
-            (all_sums[j] / all_counts[j]).tolist() if all_counts[j] > 0 else gossip_centres[j]
-            for j in range(k_val)
-        ]
-        reassign_time = time.perf_counter() - t_reassign
-        agg["centres"] = corrected
-        _ok(f"Re-assignment done ({reassign_time:.3f}s) from {total_rows:,} rows")
-
-    t_wall = load_time + proc_time + agg_time + (reassign_time or 0.0)
+    t_wall = load_time + proc_time + agg_time
     avg_proc = sum(t["processing_time"] for t in worker_timings) / num_workers
     avg_init = sum(t["init_time"] for t in worker_timings) / num_workers if prewarm else None
 
@@ -477,8 +436,6 @@ def run_root_mpi(
         t_wall,
         prewarm_init=avg_init,
         gossip_info=gossip_info,
-        seed_time=seed_time,
-        reassign_time=reassign_time,
     )
 
     logger.log_run(
@@ -527,7 +484,6 @@ def run_root_mpi(
         multi_timing = {
             "load_time": load_time,
             "processing_time": avg_proc,
-            "reassign_time": reassign_time,
             "total_time": t_wall,
         }
         _print_comparison(

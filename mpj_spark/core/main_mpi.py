@@ -45,9 +45,9 @@ def _build_arg_parser():
     p.add_argument(
         "--generate",
         type=int,
-        default=50,
+        default=None,
         metavar="MB",
-        help="Auto-generate synthetic dataset size (MB).",
+        help="Generate a synthetic dataset of this size at --input if that file is missing.",
     )
     p.add_argument(
         "--workers", type=int, default=None, help="Informational worker count (size - 1)."
@@ -72,17 +72,13 @@ def _build_arg_parser():
         "--gossip-fanout",
         type=int,
         default=None,
-        help="Ring distance contacted per gossip round (default: inherit the run_root_mpi gossip_fanout default).",
+        help="Ring distance contacted per gossip round (default: 1).",
     )
 
     p.add_argument("--kmeans-k", type=int, default=3)
     p.add_argument("--kmeans-iter", type=int, default=20)
     p.add_argument("--baseline-threads", type=int, default=None)
-    p.add_argument("--gossip", action="store_true")
-    p.add_argument("--gossip-threshold", type=float, default=1e-3)
-    p.add_argument("--gossip-max-rounds", type=int, default=10)
-    p.add_argument("--global-seed", action="store_true")
-    p.add_argument("--reassign", action="store_true")
+    p.add_argument("--gossip", action="store_true", help="Same as --sync-mode gossip.")
 
     p.add_argument("--logreg-iter", type=int, default=10)
     p.add_argument("--logreg-reg-param", type=float, default=0.01)
@@ -92,6 +88,24 @@ def _build_arg_parser():
     return p
 
 
+def _ensure_input(args):
+    """Generate the dataset if asked to; a missing file is otherwise an error."""
+    if os.path.exists(args.input):
+        return
+    if args.generate is None:
+        raise SystemExit(f"Input file not found: {args.input} (use --generate MB to create it)")
+    from mpj_spark.utils import dataset_generator as gen
+
+    if args.app == "wordcount":
+        gen.generate_text_dataset(args.input, args.generate)
+    elif args.app == "kmeans":
+        gen.generate_numeric_dataset(args.input, args.generate)
+    else:
+        gen.generate_classification_dataset(
+            args.input, args.generate, num_features=args.logreg_features
+        )
+
+
 def _run_root(args):
     assert rank == 0, f"_run_root() called on rank {rank}"
     assert size >= 2, f"Need at least 2 MPI ranks (got {size})."
@@ -99,9 +113,11 @@ def _run_root(args):
     num_workers = size - 1
 
     from mpj_spark.core.root_mpi import run_root_mpi
-    from mpj_spark.core.sync_modes import normalize_sync_mode
+    from mpj_spark.core.sync_modes import check_supported, normalize_sync_mode
 
-    sync_mode = normalize_sync_mode(args.sync_mode)
+    sync_mode = normalize_sync_mode("gossip" if args.gossip else args.sync_mode)
+    check_supported(args.app, sync_mode)
+    _ensure_input(args)
 
     run_root_mpi(
         comm=comm,
@@ -115,12 +131,7 @@ def _run_root(args):
         kmeans_k=args.kmeans_k,
         kmeans_iter=args.kmeans_iter,
         baseline_threads=args.baseline_threads,
-        use_gossip=args.gossip,
-        gossip_threshold=args.gossip_threshold,
-        gossip_max_rounds=args.gossip_max_rounds,
         gossip_fanout=args.gossip_fanout,
-        use_global_seed=args.global_seed,
-        use_reassign=args.reassign,
         logreg_iter=args.logreg_iter,
         logreg_reg_param=args.logreg_reg_param,
         logreg_features=args.logreg_features,
@@ -140,9 +151,10 @@ if __name__ == "__main__":
     if _repo_root not in sys.path:
         sys.path.insert(0, _repo_root)
 
-    if rank == 0:
-        parser = _build_arg_parser()
-        args = parser.parse_args()
-        _run_root(args)
-    else:
-        _run_worker()
+    from mpj_spark.utils.mpi_abort import abort_on_error
+
+    with abort_on_error(comm):
+        if rank == 0:
+            _run_root(_build_arg_parser().parse_args())
+        else:
+            _run_worker()

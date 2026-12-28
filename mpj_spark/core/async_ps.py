@@ -169,9 +169,9 @@ def _serve(
     }
 
 
-def _write_staleness_csv(records: list[dict[str, Any]], results_dir: str) -> str:
+def _write_staleness_csv(records: list[dict[str, Any]], results_dir: str, label: str) -> str:
     os.makedirs(results_dir, exist_ok=True)
-    path = os.path.join(results_dir, "logreg_async_ps_staleness.csv")
+    path = os.path.join(results_dir, f"{label.lower()}_async_ps_staleness.csv")
     fieldnames = [
         "global_version",
         "worker_rank",
@@ -221,6 +221,6 @@ def run_logreg_async_ps(
         tag_down=tag_down,
         label=label,
     )
-    csv_path = _write_staleness_csv(result.pop("staleness_records"), results_dir)
+    csv_path = _write_staleness_csv(result.pop("staleness_records"), results_dir, label)
     print(f"  [{label} Async PS] Staleness log : {csv_path}")
     return result

@@ -50,6 +50,7 @@ def _patch(monkeypatch, core):
     monkeypatch.setattr(worker_mpi, "build_spark_session", lambda **kw: _FakeSpark())
     monkeypatch.setattr(worker_mpi, "DevLogger", _FakeLogger)
     monkeypatch.setattr(worker_mpi, "run_worker_core", core)
+    monkeypatch.setattr(worker_mpi, "score_partition", lambda *a: {"wcss": 2.0})
 
 
 def test_failing_worker_still_sends_result_and_timing(monkeypatch):
@@ -87,3 +88,4 @@ def test_succeeding_worker_still_reports_success(monkeypatch):
     assert by_tag[worker_mpi.TAG_RESULT]["status"] == "success"
     assert by_tag[worker_mpi.TAG_RESULT]["result"] == {"x": 1}
     assert by_tag[worker_mpi.TAG_TIMING]["processing_time"] == 1.5
+    assert by_tag[worker_mpi.TAG_SCORE_RESULT] == {"wcss": 2.0}

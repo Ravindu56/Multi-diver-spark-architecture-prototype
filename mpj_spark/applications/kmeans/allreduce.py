@@ -121,6 +121,7 @@ def run_kmeans_allreduce(
     seed: int = 42,
     cores_override: int | None = None,
     metrics_output_dir: str = "./metrics",
+    spark=None,
 ) -> dict:
     """
     Full multi-driver K-Means with synchronous Allreduce centroid sync
@@ -153,20 +154,28 @@ def run_kmeans_allreduce(
     from mpj_spark.applications.kmeans.metrics import KMeansMetricsCollector
     from mpj_spark.applications.kmeans.partition import partition_and_init_spark
     from mpj_spark.core.file_manager import remove_run_partitions
+    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI
+    from mpj_spark.utils.run_manifest import write_run_manifest
 
     t_total_start = time.perf_counter()
 
     collector = KMeansMetricsCollector(rank=rank, output_dir=metrics_output_dir)
 
-    # Step 2: partition + scatter + Spark session
-    partition_path, spark = partition_and_init_spark(
-        comm=comm,
-        rank=rank,
-        size=size,
-        input_file=input_file,
-        num_workers=size,
-        cores_override=cores_override,
-    )
+    # Step 2: partition + scatter + Spark session. On the coordinated path the root has
+    # already split the data and the worker owns the session: partitioning again would
+    # train on a fraction of the rows.
+    owns_partition = spark is None
+    if owns_partition:
+        partition_path, spark = partition_and_init_spark(
+            comm=comm,
+            rank=rank,
+            size=size,
+            input_file=input_file,
+            num_workers=size,
+            cores_override=cores_override,
+        )
+    else:
+        partition_path = input_file
 
     # Step 3 setup: load RDD
     points_rdd = load_partition_rdd(spark, partition_path)
@@ -319,16 +328,28 @@ def run_kmeans_allreduce(
             logger.warning("Aggregation failed (non-fatal): %s", exc)
 
     points_rdd.unpersist()
-    spark.stop()
-    comm.Barrier()  # every rank is done reading its partition
-    if rank == 0:
-        remove_run_partitions(partition_path)
+    if owns_partition:
+        rows_used = comm.allreduce(total_points)
+        spark.stop()
+        comm.Barrier()  # every rank is done reading its partition
+        if rank == 0:
+            remove_run_partitions(partition_path)
+            write_run_manifest(
+                metrics_output_dir,
+                app="kmeans",
+                sync_mode=MODE_ALLREDUCE_MPI,
+                input_file=input_file,
+                num_drivers=size,
+                rows_used=rows_used,
+                params={"k": k, "max_iter": max_iter, "tol": tol, "seed": seed},
+            )
 
     return {
         "global_centroids": centroids.tolist(),
         "iterations_run": len(collector._iterations),
         "converged": converged,
         "final_wcss": final_wcss,
+        "row_count": total_points,
         "metrics": collector.summary_table(),
         "run_summary": collector._run,
         "rank": rank,

@@ -9,6 +9,7 @@ import traceback
 
 from mpj_spark.core.sync_modes import MODE_PS_SYNC_FEDAVG_MPI, normalize_sync_mode
 from mpj_spark.utils.dev_logger import DevLogger
+from mpj_spark.workers.score_model import score_partition
 from mpj_spark.workers.spark_session import build_spark_session
 from mpj_spark.workers.worker_process import _tag, run_worker_core
 
@@ -17,8 +18,8 @@ TAG_RESULT = 20
 TAG_TIMING = 21
 TAG_ALLREDUCE_UP = 30
 TAG_ALLREDUCE_DOWN = 31
-TAG_REASSIGN_BCAST = 40
-TAG_REASSIGN_STATS = 41
+TAG_SCORE_MODEL = 42
+TAG_SCORE_RESULT = 43
 TAG_READY = 50
 TAG_GO = 60
 
@@ -39,37 +40,6 @@ class MpiWorkerAllreduceAdapter:
         if self._direction != "down":
             raise RuntimeError("get() called on UP adapter — use put().")
         return self._comm.recv(source=0, tag=TAG_ALLREDUCE_DOWN)
-
-    def empty(self):
-        return False
-
-    def qsize(self):
-        return 0
-
-
-class MpiKMeansGossipAdapter:
-    def __init__(self, comm):
-        self._comm = comm
-
-    def put(self, msg, block=True, timeout=None):
-        self._comm.send(msg, dest=0, tag=TAG_ALLREDUCE_UP)
-
-    def empty(self):
-        return True
-
-    def qsize(self):
-        return 0
-
-
-class MpiReassignAdapter:
-    def __init__(self, comm):
-        self._comm = comm
-
-    def get(self, block=True, timeout=None):
-        return self._comm.recv(source=0, tag=TAG_REASSIGN_BCAST)
-
-    def put(self, msg, block=True, timeout=None):
-        self._comm.send(msg, dest=0, tag=TAG_REASSIGN_STATS)
 
     def empty(self):
         return False
@@ -113,6 +83,7 @@ def run_worker_mpi(comm):
         traceback.print_exc()
         comm.send("ready", dest=0, tag=TAG_READY)
         comm.recv(source=0, tag=TAG_GO)
+        comm.Split(color=1, key=rank)  # collective: every other rank is waiting in it
         comm.send(
             {"worker_id": worker_id, "result": None, "status": "error", "error": str(exc)},
             dest=0,
@@ -144,15 +115,10 @@ def run_worker_mpi(comm):
 
     up_queue = None
     down_queue = None
-    reassign = None
 
-    if app_name == "kmeans":
-        up_queue = MpiKMeansGossipAdapter(comm)
-        reassign = MpiReassignAdapter(comm)
-    elif app_name == "logreg":
-        if sync_mode == "ps_sync_fedavg_queue":
-            up_queue = MpiWorkerAllreduceAdapter(comm, direction="up")
-            down_queue = MpiWorkerAllreduceAdapter(comm, direction="down")
+    if app_name == "logreg" and sync_mode == "ps_sync_fedavg_queue":
+        up_queue = MpiWorkerAllreduceAdapter(comm, direction="up")
+        down_queue = MpiWorkerAllreduceAdapter(comm, direction="down")
 
     t_run_start = time.perf_counter()
     try:
@@ -163,7 +129,6 @@ def run_worker_mpi(comm):
             worker_config=cfg,
             up_queue=up_queue,
             down_queue=down_queue,
-            reassign_adapter=reassign,
             comm=worker_comm,
             root_comm=comm,  # P3-09: COMM_WORLD channel for the async-PS P2P protocol
         )
@@ -206,6 +171,11 @@ def run_worker_mpi(comm):
         tag=TAG_RESULT,
     )
     comm.send(outcome["timing"], dest=0, tag=TAG_TIMING)
+
+    if outcome["status"] == "success" and app_name in ("kmeans", "logreg"):
+        model = comm.recv(source=0, tag=TAG_SCORE_MODEL)
+        score = score_partition(app_name, spark, partition_path, model, cfg)
+        comm.send(score, dest=0, tag=TAG_SCORE_RESULT)
 
     try:
         spark.stop()

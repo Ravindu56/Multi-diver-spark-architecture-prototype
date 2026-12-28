@@ -23,6 +23,8 @@ sums it); ``global_wcss`` is the last round's global pre-sync WCSS from the PS c
 
 from __future__ import annotations
 
+import csv
+import os
 import time
 from typing import Any
 
@@ -94,6 +96,8 @@ def run_kmeans_hybrid(
         "mode=hybrid_ps_allreduce (dense=Allreduce, scalars=PS)"
     )
 
+    channel_times: list[tuple[int, float, float]] = []
+    os.makedirs(metrics_output_dir, exist_ok=True)
     for it in range(max_iter):
         t_iter = time.perf_counter()
         prev = centroids.copy()
@@ -124,6 +128,7 @@ def run_kmeans_hybrid(
         )
         reply = root_comm.recv(source=0, tag=tag_down)
         ps_time = time.perf_counter() - t_ps
+        channel_times.append((it + 1, round(allreduce_time, 6), round(ps_time, 6)))
 
         centroids = glob_c
         global_wcss = float(reply["intercept"]) * total_rows
@@ -143,6 +148,13 @@ def run_kmeans_hybrid(
             f"shift={shift:.6f}  WCSS={global_wcss:.2f}  "
             f"allreduce={allreduce_time:.4f}s  ps={ps_time:.4f}s"
         )
+
+    # The shared metrics schema has one sync time; keep both channels here.
+    path = os.path.join(metrics_output_dir, f"kmeans_hybrid_channels_rank{rank}.csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["iteration", "allreduce_time_s", "ps_time_s"])
+        writer.writerows(channel_times)
 
     final_wcss = local_wcss(points_rdd, centroids)
     collector.record_run(

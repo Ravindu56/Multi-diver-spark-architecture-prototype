@@ -197,10 +197,8 @@ mpj_spark/
 │   └── dataset_generator.py  # Synthetic dataset generator
 └── config.py                 # Central config — TOTAL_CORES, paths, Spark settings
 
-main.py                       # Phase 1–2 CLI entry point (multiprocessing)
-mpj_spark_mpi.py              # Phase-3 parity launcher (MPI + Queue adapter)
-mpj_spark_prototype.py        # Phase 1 single-file prototype (archived)
-mpj_spark_prototype_v2.py     # Phase 2 single-file prototype with ML (archived)
+mpj_spark_mpi.py              # Older name of mpj_spark/core/main_mpi.py (same options)
+archive/legacy-prototypes/    # Phase 1–2 entry point (main.py) and prototypes, not maintained
 scripts/
 ├── generate_datasets.py      # Generate fixed K-Means + LogReg datasets (run once)
 ├── run_docker.sh             # P4-09: Docker cluster lifecycle and validation launcher
@@ -364,7 +362,7 @@ python -c "import pyspark; print('PySpark', pyspark.__version__)"
 python scripts/generate_datasets.py
 ```
 
-This creates fixed-seed datasets for K-Means and LogReg under `data/` (paths defined in `mpj_spark/config.py`).
+This creates fixed-seed datasets for K-Means and LogReg under `shared_storage/` (paths defined in `mpj_spark/config.py`).
 
 #### Step 2 — Run workloads with `mpirun -n 5`
 
@@ -372,27 +370,34 @@ This creates fixed-seed datasets for K-Means and LogReg under `data/` (paths def
 
 ```bash
 # Default: k=3, max_iter=20
-mpirun -n 5 python -m mpj_spark.applications.kmeans.allreduce
+mpirun -n 5 python -m mpj_spark.applications.kmeans.allreduce \
+  --input ./shared_storage/kmeans_data.csv
 
 # Custom: k=5, 30 iterations
 mpirun -n 5 python -m mpj_spark.applications.kmeans.allreduce \
-  --k 5 --max-iter 30
+  --input ./shared_storage/kmeans_data.csv --k 5 --max-iter 30
 
-# With gossip Allreduce variant
+# Gossip variant (rank 0 coordinates, 4 workers train)
 mpirun --oversubscribe -n 5 python -m mpj_spark.core.main_mpi \
-  --input ./data/kmeans_dataset.csv --app kmeans --kmeans-k 3 --gossip
+  --input ./shared_storage/kmeans_data.csv --app kmeans --kmeans-k 3 --sync-mode gossip
 ```
 
-**LogReg — MPI Allreduce (FedAvg), N=5 workers:**
+**LogReg — MPI gradient Allreduce, N=5 workers:**
 
 ```bash
 # Default: 30 epochs
-mpirun -n 5 python -m mpj_spark.applications.logreg.allreduce
+mpirun -n 5 python -m mpj_spark.applications.logreg.cli \
+  --input ./shared_storage/logreg_data.csv
 
 # Custom epochs
-mpirun -n 5 python -m mpj_spark.applications.logreg.allreduce \
-  --epochs 50
+mpirun -n 5 python -m mpj_spark.applications.logreg.cli \
+  --input ./shared_storage/logreg_data.csv --epochs 50
 ```
+
+> **Comparing LogReg modes.** All `main_mpi` modes share one objective and solver
+> (warm-started L-BFGS-B, no standardisation, with intercept). `logreg.cli` uses gradient
+> descent on standardised features without an intercept, so a difference between it and
+> the other modes is not due to synchronisation alone.
 
 **Periodic FedAvg over native MPI collectives (P3-08) — LogReg and K-Means:**
 
@@ -422,15 +427,16 @@ mpirun --oversubscribe -np 3 python -m mpj_spark.core.main_mpi \
 
 ```bash
 mpirun --oversubscribe -n 5 python -m mpj_spark.core.main_mpi \
-  --input ./data/dataset.txt --app wordcount
+  --input ./shared_storage/wordcount.txt --generate 50 --app wordcount
 ```
 
 #### Step 3 — Data integrity validation (Issue #10)
 
 ```bash
 # Full parity check: baseline single-driver Spark vs MPI multi-driver
-# Runs K-Means + LogReg, writes results/parity_report.csv
-mpirun -n 5 python scripts/validate_parity.py
+# Runs K-Means + LogReg and writes the report to --report-dir (default /data/results/parity)
+mpirun -n 5 python scripts/validate_parity.py \
+  --report-dir results/parity --metrics-dir metrics/parity
 
 # K-Means only
 mpirun -n 5 python scripts/validate_parity.py --skip-logreg
@@ -440,28 +446,29 @@ mpirun -n 5 python scripts/validate_parity.py --skip-kmeans
 
 # Custom tolerance and parameters
 mpirun -n 5 python scripts/validate_parity.py \
-  --tolerance 1e-3 --kmeans-k 3 --logreg-epochs 30
-
-# View report
-column -t -s, results/parity_report.csv
+  --kmeans-tol 0.01 --logreg-tol 0.03 --k 3 --max-iter 30 \
+  --report-dir results/parity --metrics-dir metrics/parity
 ```
 
 #### Step 4 — Sync overhead benchmark (Issue #12)
 
 ```bash
+# The script defaults to the container paths under /data; outside Docker, set them:
+DIRS="--data-dir shared_storage --metrics-dir metrics --results-dir results"
+
 # Full benchmark: MPI multi-driver vs single-driver baseline
 # Reads existing metrics CSVs + runs baselines, writes results/sync_overhead_benchmark.csv
 # NOTE: Run workloads first (Step 2) so metrics CSVs are present in metrics/
-mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py
+mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --ranks 5 $DIRS
 
 # K-Means only
-mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --skip-logreg
+mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --ranks 5 $DIRS --skip-logreg
 
 # LogReg only
-mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --skip-kmeans
+mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --ranks 5 $DIRS --skip-kmeans
 
 # Custom parameters
-mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py \
+mpirun --oversubscribe -n 5 python scripts/sync_overhead_benchmark.py --ranks 5 $DIRS \
   --kmeans-k 3 --kmeans-iter 20 --logreg-epochs 14
 
 # View report
@@ -473,42 +480,6 @@ column -t -s, results/sync_overhead_benchmark.csv
 ```bash
 # Run only in full MPI environment (skipped automatically in CI)
 mpirun --oversubscribe -n 5 pytest tests/phase3/test_wordcount_mpi_vs_baseline.py -v
-```
-
-### Phase 1–2 — Multiprocessing Entry Point (`main.py`)
-
-> Phase 2 Queue simulation (`--sync queue`) is retained as benchmark condition M2 for Objective 2d comparative evaluation.
-
-```bash
-# WordCount — fair comparison, pre-warmed JVM
-python3 main.py --workers 4 --generate 500 --compare
-
-# K-Means — 5 clusters, 30 iterations
-python3 main.py --workers 4 --generate 500 --app kmeans --kmeans-k 5 --kmeans-iter 30
-
-# Logistic Regression — M1 (no sync)
-python3 main.py --workers 4 --generate 500 --app logreg --sync none
-
-# Logistic Regression — M2 (Queue FedAvg)
-python3 main.py --workers 4 --generate 500 --app logreg --sync queue
-
-# Logistic Regression — M3 (MPI Allreduce)
-python3 main.py --workers 4 --generate 500 --app logreg --sync mpi
-
-# Logistic Regression — B2 (standalone Spark baseline, fair benchmark)
-python3 main.py --workers 4 --generate 500 --app logreg --compare \
-  --baseline-master spark://spark-master:7077
-
-# View history of all past runs
-python3 main.py --log-history
-```
-
-### Logistic Regression
-
-```bash
-for w in 1 2 4 8; do
-  python3 main.py --workers $w --generate 500 --compare
-done
 ```
 
 ---
@@ -632,38 +603,17 @@ pytest tests/unit/ -v --cov=mpj_spark --cov-report=term-missing
 
 ## CLI Reference
 
-### `main.py` (Phase 1–2)
-
-| Flag | Default | Description |
-|---|---|---|
-| `--workers N` | `4` | Number of parallel Spark driver workers |
-| `--generate N` | `50` | Auto-generate synthetic dataset of N MB |
-| `--input PATH` | — | Use an existing input file |
-| `--app NAME` | `wordcount` | Workload: `wordcount` \| `kmeans` \| `logreg` |
-| `--sync MODE` | `queue` | Sync mode: `queue` (M2) \| `none` (M1) \| `mpi` (M3) |
-| `--compare` | off | Run single-driver baseline and print comparison table |
-| `--baseline-master URL` | `None` | Spark master URL for fair standalone baseline (e.g. `spark://spark-master:7077`) |
-| `--cores N` | auto | Cores per worker (`0` = unconstrained `local[*]`) |
-| `--no-prewarm` | off | Cold-start mode — include JVM init in wall-clock |
-| `--no-log` | off | Disable automatic run logging to `logs/dev/` |
-| `--log-history` | off | Print summary of all past dev runs and exit |
-| `--kmeans-k N` | `3` | Number of K-Means clusters |
-| `--kmeans-iter N` | `20` | K-Means maximum iterations |
-| `--logreg-iter N` | `10` | Logistic Regression iterations |
-| `--logreg-reg-param F` | `0.01` | Logistic Regression regularisation parameter |
-| `--logreg-features N` | `10` | Feature vector dimensionality |
-
 ### `mpj_spark/core/main_mpi.py` (Phase 3)
 
 | Flag | Default | Description |
 |---|---|---|
 | `--input PATH` | `./test_dataset.txt` | Path to input dataset |
-| `--generate N` | `50` | Auto-generate N MB dataset if `--input` not found |
+| `--generate N` | off | Generate an N MB dataset at `--input` if that file is missing |
 | `--app NAME` | `wordcount` | Workload: `wordcount` \| `kmeans` \| `logreg` |
-| `--sync-mode MODE` | `ps_sync_fedavg_mpi` | Sync strategy: `ps_sync_fedavg_mpi` (native MPI gather/bcast FedAvg) \| `ps_sync_fedavg_queue` (legacy P2P fallback) \| `allreduce_mpi` (per-iteration collective) \| `none` (M1 no-sync) |
+| `--sync-mode MODE` | `ps_sync_fedavg_mpi` | `none` \| `ps_sync_fedavg_mpi` \| `ps_sync_fedavg_queue` (LogReg only) \| `allreduce_mpi` (K-Means only; for LogReg use `logreg.cli`) \| `ps_async` \| `hybrid_ps_allreduce` \| `gossip` |
 | `--cores N` | auto | Override `local[N]` core count per worker |
 | `--compare` | off | Run single-driver baseline |
-| `--gossip` | off | Use gossip Allreduce for K-Means centroid sync |
+| `--gossip` | off | Same as `--sync-mode gossip` |
 | `--kmeans-k N` | `3` | Number of K-Means clusters |
 | `--kmeans-iter N` | `20` | K-Means maximum iterations |
 | `--logreg-iter N` | `10` | Logistic Regression iterations |
@@ -673,10 +623,12 @@ pytest tests/unit/ -v --cov=mpj_spark --cov-report=term-missing
 
 | Flag | Default | Description |
 |---|---|---|
-| `--tolerance F` | `1e-3` | L2 delta tolerance for centroid and weight comparisons |
-| `--kmeans-k N` | `3` | K for K-Means |
-| `--kmeans-iter N` | `20` | max_iter for K-Means |
-| `--logreg-epochs N` | `30` | Epochs for LogReg MPI |
+| `--kmeans-tol F` | `0.01` | Largest relative WCSS difference that passes |
+| `--logreg-tol F` | `0.03` | Largest accuracy difference that passes |
+| `--k N` | `3` | K for K-Means |
+| `--max-iter N` | `20` | Maximum iterations |
+| `--report-dir PATH` | `/data/results/parity` | Report folder |
+| `--metrics-dir PATH` | `/data/metrics/parity` | Per-rank metrics folder |
 | `--skip-kmeans` | off | Skip K-Means validation |
 | `--skip-logreg` | off | Skip LogReg validation |
 
@@ -684,13 +636,13 @@ pytest tests/unit/ -v --cov=mpj_spark --cov-report=term-missing
 
 | Flag | Default | Description |
 |---|---|---|
-| `--ranks N` | `5` | Expected MPI size (informational) |
+| `--ranks N` | `3` | Expected MPI size (informational) |
 | `--kmeans-k N` | `3` | K for K-Means |
 | `--kmeans-iter N` | `20` | max_iter for K-Means baseline |
 | `--logreg-epochs N` | `14` | Epochs for LogReg baseline |
-| `--metrics-dir PATH` | `metrics` | Directory containing workload metrics CSVs |
-| `--results-dir PATH` | `results` | Output directory for benchmark CSV |
-| `--data-dir PATH` | `data` | Dataset directory |
+| `--metrics-dir PATH` | `/data/metrics/p4_08` | Directory containing workload metrics CSVs |
+| `--results-dir PATH` | `/data/results/p4_08_sync` | Output directory for benchmark CSV |
+| `--data-dir PATH` | `/data/input` | Dataset directory |
 | `--skip-kmeans` | off | Skip K-Means benchmark |
 | `--skip-logreg` | off | Skip LogReg benchmark |
 
@@ -718,7 +670,7 @@ All runs report the following metrics:
 
 ```
 mpirun --oversubscribe -np 5 python -m mpj_spark.core.main_mpi \
-  --generate 500 --app wordcount --compare --cores 4
+  --input ./shared_storage/wordcount_500.txt --generate 500 --app wordcount --compare --cores 4
 ```
 
 ---

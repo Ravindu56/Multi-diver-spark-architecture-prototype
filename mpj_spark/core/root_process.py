@@ -123,8 +123,8 @@ def compute_global_seed_centres(input_file, k, total_cores, sample_fraction=0.05
 # ──────────────────────────────────────────────────────────────────
 
 
-def dynamic_partition(input_path, num_partitions, output_dir):
-    fm = MPJSparkFileManager(output_dir)
+def dynamic_partition(input_path, num_partitions, output_dir, run_id=None):
+    fm = MPJSparkFileManager(output_dir, run_id=run_id)
     res = fm.dynamic_partition(input_path, num_partitions)
     return [p["partition_path"] if isinstance(p, dict) else p for p in res]
 
@@ -221,9 +221,11 @@ def run_logreg_allreduce(up_queue, down_queue, num_workers, num_iterations, num_
             avg_intercept += frac * m["intercept"]
         final_weights = avg_w.tolist()
         final_intercept = float(avg_intercept)
+        global_loss = sum(m["loss_start"] * m["row_count"] for m in msgs) / total_rows
         for _ in range(num_workers):
             down_queue.put(
                 {
+                    "global_loss": global_loss,
                     "type": "avg_weights",
                     "iteration": iteration,
                     "weights": final_weights,

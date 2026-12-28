@@ -145,3 +145,17 @@ def get_descriptor(mode: str) -> SyncModeDescriptor:
 def is_mpi_required(mode: str) -> bool:
     """Check if the given sync mode requires an active MPI communicator."""
     return get_descriptor(mode).requires_mpi
+
+
+# Pairs the coordinated path (main_mpi) does not implement.
+_UNSUPPORTED = {
+    ("kmeans", MODE_PS_SYNC_FEDAVG_QUEUE): "use ps_sync_fedavg_mpi",
+    ("logreg", MODE_ALLREDUCE_MPI): "run python -m mpj_spark.applications.logreg.cli",
+}
+
+
+def check_supported(app: str, mode: str) -> None:
+    """Raise ValueError before any work starts if ``app`` cannot train with ``mode``."""
+    hint = _UNSUPPORTED.get((app, normalize_sync_mode(mode)))
+    if hint:
+        raise ValueError(f"sync_mode '{mode}' is not available for {app}: {hint}.")

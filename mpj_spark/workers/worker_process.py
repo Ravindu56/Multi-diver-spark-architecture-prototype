@@ -24,6 +24,7 @@ from mpj_spark.core.sync_modes import (
     MODE_PS_SYNC_FEDAVG_QUEUE,
     normalize_sync_mode,
 )
+from mpj_spark.utils import load_timer
 
 
 def _tag(worker_id, phase):
@@ -46,8 +47,7 @@ def run_worker_core(
     results_dir = worker_config.get("results_dir", "results")
     sync_mode = normalize_sync_mode(worker_config.get("sync_mode", MODE_PS_SYNC_FEDAVG_MPI))
 
-    t_load_start = time.perf_counter()
-    load_time = time.perf_counter() - t_load_start
+    load_timer.reset()
     t_proc_start = time.perf_counter()
 
     if app == "wordcount":
@@ -57,21 +57,15 @@ def run_worker_core(
 
     elif app == "kmeans":
         ps_mode = sync_mode in (MODE_PS_ASYNC, MODE_HYBRID_PS_ALLREDUCE)
-        if (sync_mode == MODE_GOSSIP and comm is None) or (
-            ps_mode and (comm is None or root_comm is None)
+        if (
+            sync_mode == MODE_PS_SYNC_FEDAVG_QUEUE
+            or (sync_mode != MODE_NONE and comm is None)
+            or (ps_mode and root_comm is None)
         ):
             raise RuntimeError(
                 f"[W{worker_id}] sync_mode='{sync_mode}' is registered but not wired "
                 "for kmeans on this transport — refusing silent fallback to allreduce."
             )
-
-        try:
-            from mpj_spark.applications.kmeans.allreduce import run_kmeans_allreduce
-
-            use_allreduce = True
-        except ImportError:
-            use_allreduce = False
-            run_kmeans_allreduce = None
 
         if sync_mode == MODE_GOSSIP:
             from mpj_spark.applications.kmeans.gossip_run import run_kmeans_gossip
@@ -123,7 +117,7 @@ def run_worker_core(
                 metrics_output_dir=results_dir,
                 sync_mode=sync_mode,
             )
-        elif sync_mode == MODE_PS_SYNC_FEDAVG_MPI and comm is not None:
+        elif sync_mode == MODE_PS_SYNC_FEDAVG_MPI:
             from mpj_spark.applications.kmeans.fedavg_mpi_run import run_kmeans_fedavg_mpi
 
             result = run_kmeans_fedavg_mpi(
@@ -139,37 +133,39 @@ def run_worker_core(
                 metrics_output_dir=results_dir,
                 sync_mode=sync_mode,
             )
-        elif use_allreduce:
-            result = run_kmeans_allreduce(
+        elif sync_mode == MODE_NONE:
+            from mpj_spark.applications.kmeans.nosync_run import run_kmeans_nosync
+
+            result = run_kmeans_nosync(
+                rank=worker_id,
+                size=num_workers,
+                input_file=partition_path,
+                k=worker_config.get("kmeans_k", 3),
+                max_iter=worker_config.get("kmeans_max_iter", 20),
+                local_epochs=worker_config.get("kmeans_local_epochs", 5),
+                metrics_output_dir=results_dir,
+            )
+        else:
+            from mpj_spark.applications.kmeans.allreduce import run_kmeans_allreduce
+
+            raw = run_kmeans_allreduce(
                 comm=comm,
                 rank=worker_id,
                 size=num_workers,
                 input_file=partition_path,
                 k=worker_config.get("kmeans_k", 3),
                 max_iter=worker_config.get("kmeans_max_iter", 20),
-                tol=1e-4,
-                seed=42,
-                cores_override=worker_config.get("cores_override"),
                 metrics_output_dir=results_dir,
+                spark=spark,
             )
-        else:
-            from mpj_spark.applications.kmeans.driver import run_kmeans_driver
-
-            class _DummyComm:
-                def bcast(self, val, root=0):
-                    return val
-
-            result = run_kmeans_driver(
-                rank=worker_id,
-                size=num_workers,
-                comm=comm or _DummyComm(),
-                dataset_path=partition_path,
-                k=worker_config.get("kmeans_k", 3),
-                max_iter=worker_config.get("kmeans_max_iter", 20),
-                tol=1e-4,
-                seed=worker_config.get("seed_centres", 42) or 42,
-                metrics_output_dir=results_dir,
-            )
+            result = {
+                "centres": raw["global_centroids"],
+                "wcss": raw["final_wcss"] / num_workers,  # the root sums over workers
+                "row_count": raw["row_count"],
+                "iterations_done": raw["iterations_run"],
+                "converged": raw["converged"],
+                "sync_mode": sync_mode,
+            }
 
     elif app == "logreg":
         logreg_kwargs = dict(
@@ -278,7 +274,9 @@ def run_worker_core(
     else:
         raise ValueError(f"Unknown app: {app!r}")
 
-    proc_time = time.perf_counter() - t_proc_start
+    # WordCount reads lazily inside its job, so its load time stays 0.
+    load_time = load_timer.elapsed()
+    proc_time = time.perf_counter() - t_proc_start - load_time
 
     return {
         "status": "success",
