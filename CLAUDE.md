@@ -70,7 +70,7 @@ sync overhead, convergence rate.
 | 3 Real MPI, six sync modes | Done (v0.3.0, v0.3.1) |
 | 4 Docker + NFS | Done (v0.3.1) |
 | 5 Multi-node Swarm | Partial: infra merged (PR #96). On `run/p5-04-pilots`: VM RAM gate done (3072 MB per VM); LogReg grid done (f10/f50/f200 × Cells A and B, 24/24 pass, `results/p5-05/lr-grid/`); K-Means scope revised (Cell A 50/100/200/500/1024 MB, Cell B 50/100/200 MB; Cell B 500 MB/1 GB infeasible, documented exclusion). K-Means grid not yet run (`~/p5-km-grid.sh`). PR into `dev` after the K-Means grid. See `docs/p5-04-experimental-design.md` |
-| 6 Allocator + evaluation | Partial: 2a data and 2b predictor done (`mpj_spark/resource_prediction/`, `docs/p6-evaluation-report.md`). Allocator #48 and Docker limit enforcement #49 not started. Full 2d comparison not run |
+| 6 Allocator + evaluation | Partial: 2a data and 2b predictor done (`mpj_spark/resource_prediction/`, `docs/p6-evaluation-report.md`). Allocator #48 and Docker limits #49 implemented, not yet validated on the Swarm; LogReg memory must be re-profiled with the Phase 5 runner first (`docs/p6-allocator.md`). Full 2d comparison not run |
 
 ## Phase 5 campaign workflow
 
