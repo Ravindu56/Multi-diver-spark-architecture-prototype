@@ -193,3 +193,58 @@ def test_baseline2_is_kept_apart_and_scored_on_the_merged_model(tmp_path):
     assert control["same_model_all_ranks"] is True
     assert (b2["condition"], b2["final_objective"]) == ("baseline2", "0.6")
     assert (b2["iterations"], b2["all_converged"], b2["same_model_all_ranks"]) == ("7", False, "")
+
+
+VMSTAT_HEAD = (
+    "procs ---memory--- ---swap-- --io-- -system- ---cpu--- -----timestamp-----\n"
+    " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu   UTC\n"
+)
+
+
+def _vmstat(path: Path, samples: list[tuple[int, int]]):
+    """samples: (free MB, idle %); 100 MB buffers and 200 MB cache, 2 % wait, 3 % steal."""
+    lines = [
+        f" 1  0  0 {free * 1024} {100 * 1024} {200 * 1024} 0 0 0 0 1 1 "
+        f"{95 - idle} 0 {idle} 2 3 0 2026-11-15 14:08:15\n"
+        for free, idle in samples
+    ]
+    path.write_text(VMSTAT_HEAD + "".join(lines))
+
+
+def _sampled_run(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "runlog.csv").write_text(RUNLOG_HEADER + "a,A,3,logreg,f10,1,0,50,t\n")
+    _lr_run(d, "a", 20.0, "0.6")
+    for rank in range(2):
+        path = d / "a" / "a" / f"logreg_rank{rank}_run.json"
+        run = {"total_time_s": 20.0, "epochs_run": 3, "converged": True, "dataset_size": 500}
+        path.write_text(json.dumps(run))
+    mem = "      total used free shared buff/cache available\nMem: {} 1 1 1 1 1\nSwap: 0 0 0\n"
+    (d / "a" / "mem-before.txt").write_text(
+        "== host t nproc=22\n"
+        + mem.format(15347)
+        + "".join(f"== {n}\nt nproc=2\n" + mem.format(3000) for n in ("root", "w1", "w2"))
+    )
+    _vmstat(d / "a" / "vmstat-host.log", [(1, 1), (1, 1)])
+    _vmstat(d / "a" / "vmstat-root.log", [(0, 95), (1700, 55), (1200, 35)])
+    _vmstat(d / "a" / "vmstat-w1.log", [(0, 95), (900, 15), (1000, 5)])
+    _vmstat(d / "a" / "vmstat-w2.log", [(0, 95), (700, 5), (1000, 15)])
+    return d
+
+
+def test_throughput_and_vm_resources(tmp_path):
+    row = sr.to_row(sr.summarize([str(_sampled_run(tmp_path))])[0])
+    assert row["rows_per_s"] == 20  # 2 ranks x 500 rows / 50 s
+    # Busy excludes idle, wait and steal; the since-boot first sample is ignored.
+    assert (row["cpu_root_pct"], row["cpu_worker_pct"]) == (50, 85)
+    assert (row["mem_root_mb"], row["mem_worker_mb"]) == (1500, 2000)
+
+
+def test_manifest_rows_win_and_missing_samples_leave_blanks(tmp_path):
+    d = _sampled_run(tmp_path)
+    (d / "a" / "a" / "run_manifest.json").write_text(json.dumps({"rows_used": 5000}))
+    (d / "a" / "vmstat-w2.log").write_text("ssh: connect to host w2 port 22: No route\n")
+    row = sr.to_row(sr.summarize([str(d)])[0])
+    assert row["rows_per_s"] == 100
+    assert row["cpu_root_pct"] == row["cpu_worker_pct"] == row["mem_worker_mb"] == ""

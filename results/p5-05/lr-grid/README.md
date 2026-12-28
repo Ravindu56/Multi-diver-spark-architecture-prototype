@@ -28,7 +28,9 @@ Columns: wall/app time mean and std over reps; `startup_s_mean` = wall - app (pr
 startup outside the application); `setup_s_mean` = app - sum of epoch times (partitioning,
 Spark session, load); per-epoch means over all ranks for spark, loss pass, sync and epoch
 time; sync as % of epoch time; epochs per rep; convergence; whether every rank ended with
-the same model; final global loss.
+the same model; final global loss. `rows_per_s` is dataset rows over wall time. The `cpu_*` and
+`mem_*` columns come from the 1 s vmstat samples of each VM: busy vCPU share over the whole run,
+and peak guest memory without page cache, operating system included.
 `sync_time_s` there covers MPI calls only and `loss_time_s` is the Spark loss pass (the
 timing fix in f663536; see `docs/measurement_notes.md`, caveat 9). All three VMs share one
 laptop: these are co-location results, not multi-host scale-out or networked sync cost.
