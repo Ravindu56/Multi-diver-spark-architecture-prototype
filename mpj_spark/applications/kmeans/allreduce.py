@@ -122,6 +122,7 @@ def run_kmeans_allreduce(
     cores_override: int | None = None,
     metrics_output_dir: str = "./metrics",
     spark=None,
+    sync_mode: str = "allreduce_mpi",
 ) -> dict:
     """
     Full multi-driver K-Means with synchronous Allreduce centroid sync
@@ -142,6 +143,11 @@ def run_kmeans_allreduce(
 
     Alternative (independent per-rank init) is available by passing
     broadcast_init=False but is NOT recommended for production runs.
+
+    sync_mode="none" is the no-synchronisation baseline: every rank runs the same loop on
+    its own partition only, and the clusters are merged once, weighted by their row counts,
+    after training. The initial centroids are still shared, so cluster j means the same
+    cluster on every rank when the models are merged.
     """
     from mpi4py import MPI
 
@@ -154,8 +160,11 @@ def run_kmeans_allreduce(
     from mpj_spark.applications.kmeans.metrics import KMeansMetricsCollector
     from mpj_spark.applications.kmeans.partition import partition_and_init_spark
     from mpj_spark.core.file_manager import remove_run_partitions
-    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI
+    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI, MODE_NONE
     from mpj_spark.utils.run_manifest import write_run_manifest
+
+    if sync_mode not in (MODE_ALLREDUCE_MPI, MODE_NONE):
+        raise ValueError(f"unsupported sync_mode {sync_mode!r} for this runner")
 
     t_total_start = time.perf_counter()
 
@@ -228,6 +237,8 @@ def run_kmeans_allreduce(
     logger.info("[rank %d] Barrier passed — entering iteration loop", rank)
 
     converged = False
+    # Without synchronisation each rank is alone in its communicator.
+    train_comm, train_rank = (MPI.COMM_SELF, 0) if sync_mode == MODE_NONE else (comm, rank)
 
     # Main loop: Steps 3 + 4 + 5 + 6
     for iteration in range(1, max_iter + 1):
@@ -241,12 +252,18 @@ def run_kmeans_allreduce(
         t_sync_start = time.perf_counter()
 
         new_centroids = allreduce_centroids(
-            comm, rank, local_sums, local_counts, points_rdd, seed=seed, iteration=iteration
+            train_comm,
+            train_rank,
+            local_sums,
+            local_counts,
+            points_rdd,
+            seed=seed,
+            iteration=iteration,
         )
 
         global_wcss_arr = np.array([local_wcss], dtype=np.float64)
         global_wcss_buf = np.zeros(1, dtype=np.float64)
-        comm.Allreduce(
+        train_comm.Allreduce(
             [global_wcss_arr, MPI.DOUBLE],
             [global_wcss_buf, MPI.DOUBLE],
             op=MPI.SUM,
@@ -254,7 +271,7 @@ def run_kmeans_allreduce(
         global_wcss = float(global_wcss_buf[0])
 
         converged, centroid_shift = check_and_broadcast(
-            comm, rank, new_centroids, centroids, tol, iteration
+            train_comm, train_rank, new_centroids, centroids, tol, iteration
         )
 
         sync_time = time.perf_counter() - t_sync_start
@@ -292,6 +309,19 @@ def run_kmeans_allreduce(
             )
             break
 
+    if sync_mode == MODE_NONE:
+        # Post-hoc aggregation; part of the job time, including the wait for slower ranks.
+        local_sums, local_counts = compute_local_stats(points_rdd, centroids)
+        centroids = allreduce_centroids(
+            comm,
+            rank,
+            local_sums,
+            local_counts,
+            points_rdd,
+            seed=seed,
+            iteration=max_iter + 1,
+        )
+
     # Step 6: run-level record + file output
     total_time = time.perf_counter() - t_total_start
 
@@ -318,7 +348,8 @@ def run_kmeans_allreduce(
     collector.to_json()
 
     comm.Barrier()
-    if rank == 0:
+    # Rows are aligned by iteration, which only synchronised ranks share.
+    if rank == 0 and sync_mode != MODE_NONE:
         try:
             KMeansMetricsCollector.aggregate_across_ranks(
                 output_dir=metrics_output_dir,
@@ -337,7 +368,7 @@ def run_kmeans_allreduce(
             write_run_manifest(
                 metrics_output_dir,
                 app="kmeans",
-                sync_mode=MODE_ALLREDUCE_MPI,
+                sync_mode=sync_mode,
                 input_file=input_file,
                 num_drivers=size,
                 rows_used=rows_used,
@@ -434,6 +465,12 @@ if __name__ == "__main__":
         "(default: ./kmeans_results).",
     )
     parser.add_argument(
+        "--sync-mode",
+        default="allreduce_mpi",
+        choices=["allreduce_mpi", "none"],
+        help="none = train each partition alone and merge the models once (Baseline 2).",
+    )
+    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -475,6 +512,7 @@ if __name__ == "__main__":
             tol=args.tol,
             seed=args.seed,
             metrics_output_dir=args.output,
+            sync_mode=args.sync_mode,
         )
 
     if _rank == 0:

@@ -122,8 +122,12 @@ class LogRegMetricsCollector:
         num_ranks: int,
         learning_rate: float,
         tol: float,
+        final_loss: float | None = None,
     ) -> None:
-        """Store run-level summary (called once after the epoch loop)."""
+        """Store run-level summary (called once after the epoch loop).
+
+        ``final_loss`` is the loss of the returned model over all rows of all ranks.
+        """
         self._run = {
             "rank": self.rank,
             "total_time_s": round(total_time_s, 4),
@@ -134,6 +138,8 @@ class LogRegMetricsCollector:
             "learning_rate": learning_rate,
             "tol": tol,
         }
+        if final_loss is not None:
+            self._run["final_loss"] = round(float(final_loss), 8)
 
     # ------------------------------------------------------------------
     # File output

@@ -168,3 +168,28 @@ def test_main_writes_csv_and_bad_dir_returns_2(tmp_path, lr_dir, capsys):
     assert list(rows[0].keys()) == sr.CSV_FIELDS and rows[0]["reps"] == "2"
     assert sr.main([str(tmp_path / "missing")]) == 2
     assert "no runlog.csv" in capsys.readouterr().err
+
+
+def test_baseline2_is_kept_apart_and_scored_on_the_merged_model(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "runlog.csv").write_text(
+        RUNLOG_HEADER.strip() + ",condition\n"
+        "a,A,3,logreg,f10,1,0,30,t,control\n"
+        "b,A,3,logreg,f10,1,0,30,t,baseline2\n"
+    )
+    _lr_run(d, "a", 20.0, "0.61")
+    _lr_run(d, "b", 20.0, "0.62", weights=["0.5", "0.9"])  # ranks trained independently
+    ranks = [
+        {"total_time_s": 20.0, "epochs_run": 3, "converged": True, "final_loss": 0.6},
+        {"total_time_s": 20.0, "epochs_run": 7, "converged": False, "final_loss": 0.6},
+    ]
+    for r, run in enumerate(ranks):
+        (d / "b" / "b" / f"logreg_rank{r}_run.json").write_text(json.dumps(run))
+
+    b2, control = (sr.to_row(c) for c in sr.summarize([str(d)]))
+
+    assert (control["condition"], control["final_objective"]) == ("control", "0.61")
+    assert control["same_model_all_ranks"] is True
+    assert (b2["condition"], b2["final_objective"]) == ("baseline2", "0.6")
+    assert (b2["iterations"], b2["all_converged"], b2["same_model_all_ranks"]) == ("7", False, "")

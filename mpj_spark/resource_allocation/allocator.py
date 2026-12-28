@@ -98,6 +98,7 @@ class Allocation:
     mem_mb: int | None = None
     heap_mb: int | None = None
     reasons: list[str] = field(default_factory=list)
+    prediction: dict | None = None  # the predictor result behind the decision
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -144,7 +145,9 @@ class ResourceAllocator:
                 f"needs {mem} MB per driver with 1 core, but the host share is "
                 f"{host.mem_share_mb:.0f} MB"
             )
-            return Allocation(feasible=False, source=source, reasons=reasons)
+            return Allocation(
+                feasible=False, source=source, reasons=reasons, prediction=chosen.to_dict()
+            )
         if cores < wanted:
             reasons.append(f"reduced from {wanted} to {cores} cores to fit the host memory share")
 
@@ -156,7 +159,16 @@ class ResourceAllocator:
             )
             cpu = host.cpu_share
         heap = mem - self.policy.non_heap_mb
-        return Allocation(True, source, cores, _floor2(cpu), mem, heap, reasons)
+        return Allocation(True, source, cores, _floor2(cpu), mem, heap, reasons, chosen.to_dict())
+
+    def record(self, job: Job, host: HostBudget, allocation: Allocation) -> dict:
+        """Everything needed to trace or repeat the decision, for saving with the run."""
+        return {
+            "job": asdict(job),
+            "host": asdict(host),
+            "policy": asdict(self.policy),
+            "allocation": allocation.to_dict(),
+        }
 
     def _useful_cores(self, mean_cpu: list[float]) -> int:
         """Largest core count reached before the growth in mean CPU levels off."""

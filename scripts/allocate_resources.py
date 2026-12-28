@@ -10,6 +10,9 @@
 # --compose-override FILE also writes the decision as a Compose override (#49):
 #   ALLOC_OVERRIDE=FILE ./scripts/bootstrap_stack.sh [4w]
 #
+# --record FILE saves the input, prediction, model version, margins and limits. It is
+# written for rejected jobs too.
+#
 # --drivers-per-host is the number of drivers on the most loaded host
 # (default: all of them). Exit code 2 means the job does not fit.
 # =============================================================================
@@ -32,6 +35,7 @@ from mpj_spark.resource_allocation.allocator import (  # noqa: E402
 )
 from mpj_spark.resource_allocation.compose import compose_override  # noqa: E402
 from mpj_spark.resource_prediction.predictor import ResourcePredictor  # noqa: E402
+from mpj_spark.utils.run_manifest import code_revision  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -49,6 +53,7 @@ def main(argv=None) -> int:
     p.add_argument("--host-mem-mb", type=float, required=True, help="available to the drivers")
     p.add_argument("--drivers-per-host", type=int)
     p.add_argument("--compose-override", metavar="FILE")
+    p.add_argument("--record", metavar="FILE", help="save the full decision as JSON")
     p.add_argument(
         "--services",
         default="mpi-root,mpi-worker-1,mpi-worker-2",
@@ -58,8 +63,14 @@ def main(argv=None) -> int:
 
     job = Job(a.workload, a.dataset_mb, a.drivers, a.iterations, a.features, a.k)
     host = HostBudget(a.host_cores, a.host_mem_mb, a.drivers_per_host or a.drivers)
-    allocation = ResourceAllocator(ResourcePredictor.load(a.model_dir)).allocate(job, host)
-    print(json.dumps(allocation.to_dict(), indent=2))
+    allocator = ResourceAllocator(ResourcePredictor.load(a.model_dir))
+    allocation = allocator.allocate(job, host)
+    record = {"code_revision": code_revision(), **allocator.record(job, host, allocation)}
+    text = json.dumps(record, indent=2)
+    print(text)
+    if a.record:
+        with open(a.record, "w") as fh:
+            fh.write(text + "\n")
     if not allocation.feasible:
         return 2
     if a.compose_override:

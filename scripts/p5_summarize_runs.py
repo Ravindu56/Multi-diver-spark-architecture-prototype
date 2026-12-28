@@ -1,7 +1,7 @@
 """Summarise P5 runner output (scripts/p5_run_cell.sh) per configuration.
 
 Reads one or more runner directories ($HOME/p5-runs/<timestamp>-cell<X>) and, for each
-(workload, cell, param) configuration, aggregates the measured repetitions: rep >= 1 with
+(workload, cell, condition, param) configuration, aggregates the measured repetitions: rep >= 1 with
 rc 0. Rep 0 is the pilot and is excluded unless --include-pilot is given; failed runs are
 counted and excluded from timing.
 
@@ -14,7 +14,11 @@ Per configuration it reports:
     sync and iteration time, and sync as a percentage of iteration time
   - iterations run, whether every rep converged, whether every rep ended with the same
     final model on all ranks, and the distinct final objective values
-    (LogReg global_loss, K-Means global_wcss)
+    (score of the returned model over all rows from the run JSON; for older runs without
+    it, the last LogReg global_loss or K-Means global_wcss)
+
+Without synchronisation (condition baseline2) ranks stop independently: iterations is the
+highest rank count, all ranks must converge, and same_model does not apply.
 
 Usage:
     python scripts/p5_summarize_runs.py ~/p5-runs/20261115-192531-cellA ~/p5-runs/...-cellB
@@ -46,6 +50,8 @@ WORKLOADS = {
         "iter": "epoch_time_s",
         "final": ("global_loss", "weight_norm"),
         "objective": "global_loss",
+        "final_objective": "final_loss",
+        "rank_json": "logreg_rank*_run.json",
     },
     "kmeans": {
         "iter_glob": "kmeans_metrics_rank*.csv",
@@ -57,12 +63,15 @@ WORKLOADS = {
         "iter": "iter_time_s",
         "final": ("centroid_shift", "global_wcss"),
         "objective": "global_wcss",
+        "final_objective": "final_wcss",
+        "rank_json": "kmeans_metrics_rank*.json",
     },
 }
 
 CSV_FIELDS = [
     "workload",
     "cell",
+    "condition",
     "param",
     "np",
     "reps",
@@ -89,6 +98,7 @@ CSV_FIELDS = [
 class Config:
     workload: str
     cell: str
+    condition: str
     param: str
     np: str
     walls: list[float] = field(default_factory=list)
@@ -143,7 +153,8 @@ def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
         if not rows:
             raise ValueError(f"empty metrics file {path}")
         finals.add(tuple(rows[-1][k] for k in spec["final"]))
-        cfg.objectives.add(rows[-1][spec["objective"]])
+        if spec["final_objective"] not in run:  # recorded before final scores existed
+            cfg.objectives.add(rows[-1][spec["objective"]])
         for r in rows:
             cfg.spark.append(float(r[spec["spark"]]))
             cfg.sync.append(float(r[spec["sync"]]))
@@ -153,17 +164,27 @@ def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
         if iter_sum_rank0 is None:  # first file is rank 0 (sorted)
             iter_sum_rank0 = sum(float(r[spec["iter"]]) for r in rows)
 
+    runs = [run]
+    if cfg.condition == "baseline2":
+        runs = []
+        for path in sorted(glob.glob(os.path.join(mdir, spec["rank_json"]))):
+            with open(path) as fh:
+                rank_run = json.load(fh)
+            runs.append(rank_run.get("run", rank_run))
     app = float(run["total_time_s"])
     cfg.walls.append(float(row["wall_s"]))
     cfg.apps.append(app)
     cfg.setups.append(app - iter_sum_rank0)
-    cfg.iterations.append(int(run[spec["iters_key"]]))
-    cfg.converged.append(bool(run["converged"]))
-    cfg.same_model.append(len(finals) == 1)
+    cfg.iterations.append(max(int(r[spec["iters_key"]]) for r in runs))
+    cfg.converged.append(all(r["converged"] for r in runs))
+    if spec["final_objective"] in run:
+        cfg.objectives.add(str(run[spec["final_objective"]]))
+    if cfg.condition != "baseline2":
+        cfg.same_model.append(len(finals) == 1)
 
 
 def summarize(run_dirs: list[str], include_pilot: bool = False) -> list[Config]:
-    configs: dict[tuple[str, str, str], Config] = {}
+    configs: dict[tuple[str, str, str, str], Config] = {}
     for run_dir in run_dirs:
         log = os.path.join(run_dir, "runlog.csv")
         if not os.path.isfile(log):
@@ -173,13 +194,17 @@ def summarize(run_dirs: list[str], include_pilot: bool = False) -> list[Config]:
                 continue
             if int(row["rep"]) == 0 and not include_pilot:
                 continue
-            key = (row["workload"], row["cell"], row["param"])
+            # Run logs written before the condition column hold the Phase 5 grid.
+            condition = row.get("condition") or "control"
+            key = (row["workload"], row["cell"], condition, row["param"])
             cfg = configs.setdefault(key, Config(*key, np=row["np"]))
             if int(row["rc"]) != 0:
                 cfg.failed += 1
                 continue
             add_run(cfg, run_dir, row)
-    return sorted(configs.values(), key=lambda c: (c.workload, _param_key(c.param), c.cell))
+    return sorted(
+        configs.values(), key=lambda c: (c.workload, _param_key(c.param), c.cell, c.condition)
+    )
 
 
 def _param_key(param: str) -> tuple[int, str]:
@@ -197,6 +222,7 @@ def to_row(c: Config) -> dict[str, object]:
     return {
         "workload": c.workload,
         "cell": c.cell,
+        "condition": c.condition,
         "param": c.param,
         "np": c.np,
         "reps": len(c.apps),
@@ -221,14 +247,14 @@ def to_row(c: Config) -> dict[str, object]:
 
 def print_table(rows: list[dict[str, object]]) -> None:
     head = (
-        f"{'workload':8} {'cell':4} {'param':7} {'reps':>4} {'fail':>4} {'wall_s':>13} "
+        f"{'workload':8} {'cell':4} {'condition':9} {'param':7} {'reps':>4} {'fail':>4} {'wall_s':>13} "
         f"{'app_s':>15} {'startup':>7} {'setup':>7} | {'spark':>6} {'loss':>6} {'sync':>6} "
         f"{'iter':>6} {'sync%':>5} | {'iters':10} {'conv':5} {'same':5} objective"
     )
     print(head)
     for x in rows:
         print(
-            f"{x['workload']:8} {x['cell']:4} {x['param']:7} {x['reps']:>4} {x['failed']:>4} "
+            f"{x['workload']:8} {x['cell']:4} {x['condition']:9} {x['param']:7} {x['reps']:>4} {x['failed']:>4} "
             f"{str(x['wall_s_mean']) + '±' + str(x['wall_s_std']):>13} "
             f"{str(x['app_s_mean']) + '±' + str(x['app_s_std']):>15} "
             f"{x['startup_s_mean']!s:>7} {x['setup_s_mean']!s:>7} | "
