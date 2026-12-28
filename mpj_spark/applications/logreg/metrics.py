@@ -21,9 +21,13 @@
 #   global_loss   float  — cross-entropy loss averaged across all ranks
 #   weight_norm   float  — L2 norm of the weight vector after update
 #   loss_time_s   float  — seconds in the Spark loss pass (compute_local_loss)
-#                           Last column, added for P5-05; files written before
+#                           Added for P5-05; files written before
 #                           it existed have no loss_time_s and their
 #                           sync_time_s includes the loss pass.
+#   wait_time_s   float  — part of sync_time_s spent in the barriers before the
+#                           two collectives, i.e. waiting for slower ranks.
+#                           sync_time_s - wait_time_s is the exchange itself.
+#                           Empty when not measured.
 #
 # RUN-LEVEL FIELDS (record_run)
 # ------------------------------
@@ -70,6 +74,7 @@ class LogRegMetricsCollector:
         "global_loss",
         "weight_norm",
         "loss_time_s",
+        "wait_time_s",
     ]
 
     def __init__(self, rank: int, output_dir: str = "./metrics") -> None:
@@ -94,6 +99,7 @@ class LogRegMetricsCollector:
         global_loss: float,
         weight_norm: float,
         loss_time_s: float = 0.0,
+        wait_time_s: float | None = None,
     ) -> None:
         """Append one epoch's metrics to the in-memory list."""
         self._epochs.append(
@@ -106,6 +112,7 @@ class LogRegMetricsCollector:
                 "global_loss": round(float(global_loss), 8),
                 "weight_norm": round(float(weight_norm), 8),
                 "loss_time_s": round(loss_time_s, 6),
+                "wait_time_s": None if wait_time_s is None else round(wait_time_s, 6),
             }
         )
 

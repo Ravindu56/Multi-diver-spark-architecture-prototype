@@ -249,7 +249,10 @@ def run_kmeans_allreduce(
         local_wcss = _compute_local_wcss(points_rdd, centroids)
         spark_time = time.perf_counter() - t_spark_start
 
+        # The barrier separates waiting for slower ranks from the exchange itself.
         t_sync_start = time.perf_counter()
+        train_comm.Barrier()
+        wait_time = time.perf_counter() - t_sync_start
 
         new_centroids = allreduce_centroids(
             train_comm,
@@ -284,14 +287,16 @@ def run_kmeans_allreduce(
             iter_time_s=iter_time,
             centroid_shift=centroid_shift,
             global_wcss=global_wcss,
+            wait_time_s=wait_time,
         )
 
         logger.info(
-            "[rank %d] iter=%d  spark=%.4fs  sync=%.4fs  iter=%.4fs  shift=%.6f  wcss=%.2f",
+            "[rank %d] iter=%d  spark=%.4fs  sync=%.4fs (wait=%.4fs)  iter=%.4fs  shift=%.6f  wcss=%.2f",
             rank,
             iteration,
             spark_time,
             sync_time,
+            wait_time,
             iter_time,
             centroid_shift,
             global_wcss,

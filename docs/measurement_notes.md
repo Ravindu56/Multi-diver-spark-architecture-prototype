@@ -61,6 +61,12 @@ code that produced a result is the commit hash in `results/collection_manifest.t
    synchronisation overhead. Their `epoch_time_s`, loss and weights are unaffected; the
    fix also drops one `count()` pass per epoch, so their epoch times are slightly longer.
 
+   Runs since #31 also record `wait_time_s`: the part of `sync_time_s` spent in a barrier
+   placed before each collective, which is the wait for slower ranks. `sync_time_s` minus
+   `wait_time_s` is the exchange itself. The barrier adds one small message round per sync
+   point (two per LogReg epoch, one per K-Means iteration). A K-Means exchange also contains
+   the Spark sampling that refills an empty cluster, in iterations where one occurs.
+
 10. **Changes of December 2026.** K-Means Allreduce iteration counts, LogReg `none` and
     `ps_sync_fedavg_queue`, K-Means Total WCSS for `gossip` and `ps_async`, and all load and
     processing times on the coordinated path changed meaning (see `CHANGELOG.md`). Do not mix

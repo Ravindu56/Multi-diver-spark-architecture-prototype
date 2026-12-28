@@ -34,7 +34,7 @@
 #                            isolates JVM/PySpark overhead from MPI overhead
 #   sync_time_s     float  — wall time inside Allreduce + WCSS Allreduce
 #                            + convergence Bcast ONLY
-#                            = pure MPI synchronisation cost
+#                            including the wait for slower ranks
 #   iter_time_s     float  — total iteration wall time
 #                            (spark_time_s + sync_time_s + overhead)
 #   centroid_shift  float  — Frobenius norm ||new - old||_F
@@ -42,6 +42,10 @@
 #   global_wcss     float  — Within-Cluster Sum of Squares aggregated
 #                            across all ranks via Allreduce
 #                            (quality signal; should decrease monotonically)
+#   wait_time_s     float  — part of sync_time_s spent in the barrier before the
+#                            collectives, i.e. waiting for slower ranks;
+#                            sync_time_s - wait_time_s is the exchange itself.
+#                            Empty when not measured (other sync modes)
 #
 # RUN-LEVEL FIELDS
 # ----------------
@@ -68,7 +72,8 @@
 # Spark computation.  Conflating the two would make it impossible to
 # attribute bottlenecks correctly:
 #
-#   High sync_time_s  → MPI layer is the bottleneck (network, serialisation)
+#   High sync_time_s  → ranks wait for each other (high wait_time_s) or the MPI
+#                       layer is the bottleneck (network, serialisation)
 #   High spark_time_s → Spark/JVM is the bottleneck (GC, scheduling)
 #   High iter_time_s with low both → Python/numpy overhead
 #
@@ -94,6 +99,7 @@ _ITER_FIELDS = [
     "iter_time_s",
     "centroid_shift",
     "global_wcss",
+    "wait_time_s",
 ]
 
 # Required run-level field names
@@ -171,6 +177,7 @@ class KMeansMetricsCollector:
         iter_time_s: float,
         centroid_shift: float,
         global_wcss: float,
+        wait_time_s: float | None = None,
     ) -> None:
         """
         Append one iteration's timing and quality metrics.
@@ -188,6 +195,7 @@ class KMeansMetricsCollector:
             "iter_time_s": round(float(iter_time_s), 6),
             "centroid_shift": round(float(centroid_shift), 8),
             "global_wcss": round(float(global_wcss), 4),
+            "wait_time_s": None if wait_time_s is None else round(float(wait_time_s), 6),
         }
         self._iterations.append(row)
         logger.debug(
@@ -315,7 +323,7 @@ class KMeansMetricsCollector:
         Path: {output_dir}/kmeans_metrics_rank{rank}.csv
 
         Columns: iteration, spark_time_s, sync_time_s, iter_time_s,
-                 centroid_shift, global_wcss, sync_overhead_pct
+                 centroid_shift, global_wcss, wait_time_s, sync_overhead_pct
 
         Returns the Path object of the written file.
         """

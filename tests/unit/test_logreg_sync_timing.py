@@ -246,4 +246,5 @@ def test_record_epoch_loss_time_defaults_to_zero(tmp_path):
         weight_norm=0.1,
     )
     assert c._epochs[0]["loss_time_s"] == 0.0
-    assert LogRegMetricsCollector.EPOCH_FIELDS[-1] == "loss_time_s"
+    assert LogRegMetricsCollector.EPOCH_FIELDS[-2:] == ["loss_time_s", "wait_time_s"]
+    assert c._epochs[0]["wait_time_s"] is None  # not measured is not zero
