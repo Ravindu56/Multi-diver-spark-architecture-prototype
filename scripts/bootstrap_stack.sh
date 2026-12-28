@@ -13,6 +13,10 @@
 # The overlay files add the co-located ranks (SPARK_DRIVER_MEMORY=480m) and
 # override MPI_SIZE per service, so no manual env exports are required.
 #
+# ALLOC_OVERRIDE=FILE adds the per-run limits written by
+# scripts/allocate_resources.py --compose-override (P6-05 / #49) and checks that
+# every service got them.
+#
 # Image handling: the stack runs mpj-spark:$IMAGE_TAG (never :latest). A new tag
 # changes the service spec, so `docker stack deploy` replaces the tasks - no
 # `docker stack rm` needed. The script refuses to deploy when the image revision
@@ -69,6 +73,19 @@ case "$OVERLAY" in
     exit 2
     ;;
 esac
+
+ALLOC_OVERRIDE="${ALLOC_OVERRIDE:-}"
+if [[ -n "$ALLOC_OVERRIDE" ]]; then
+  # The override must name exactly this cell's services: a missing one would run
+  # without limits, an extra one would be created without an image.
+  python3 - "$ALLOC_OVERRIDE" "${SERVICES[@]}" <<'PY' || exit 1
+import json, sys
+got, want = set(json.load(open(sys.argv[1]))["services"]), set(sys.argv[2:])
+if got != want:
+    sys.exit(f"[stack] ERROR: allocation covers {sorted(got)}, this cell needs {sorted(want)}")
+PY
+  COMPOSE_FILES+=("$ALLOC_OVERRIDE")
+fi
 
 SSH_USER="${SSH_USER:-ubuntu}"
 NODE_IPS="${NODE_IPS:-192.168.122.224 192.168.122.27 192.168.122.7}"
@@ -216,6 +233,24 @@ RUNNING_IMG="$(ssh "$SSH_USER@$MANAGER" "docker inspect -f '{{.Config.Image}}' $
 echo "[stack] mpi-root runs image: $RUNNING_IMG"
 [[ "$RUNNING_IMG" == "$IMAGE_REF"* ]] \
   || { echo "[stack] ERROR: mpi-root runs $RUNNING_IMG, expected $IMAGE_REF"; exit 1; }
+
+# --- acceptance check 4: the allocator's limits are on every service ----------
+if [[ -n "$ALLOC_OVERRIDE" ]]; then
+  WANT_LIMITS="$(python3 - "$ALLOC_OVERRIDE" <<'PY'
+import json, sys
+svc = next(iter(json.load(open(sys.argv[1]))["services"].values()))
+lim = svc["deploy"]["resources"]["limits"]
+print(round(float(lim["cpus"]) * 1e9), int(lim["memory"].rstrip("M")) * 1024 * 1024)
+PY
+)"
+  for svc in "${SERVICES[@]}"; do
+    got="$(ssh "$SSH_USER@$MANAGER" "docker service inspect -f \
+      '{{.Spec.TaskTemplate.Resources.Limits.NanoCPUs}} {{.Spec.TaskTemplate.Resources.Limits.MemoryBytes}}' ${STACK}_${svc}")"
+    [[ "$got" == "$WANT_LIMITS" ]] \
+      || { echo "[stack] ERROR: $svc limits '$got', expected '$WANT_LIMITS'"; exit 1; }
+  done
+  echo "[stack] allocator limits on every service (nanocpus bytes): $WANT_LIMITS"
+fi
 
 echo "[stack] docker stack services ${STACK}:"
 ssh "$SSH_USER@$MANAGER" "docker stack services $STACK"
