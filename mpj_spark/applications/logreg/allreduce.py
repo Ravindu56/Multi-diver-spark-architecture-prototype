@@ -231,6 +231,7 @@ def run_logreg_allreduce(
     )
     from mpj_spark.applications.logreg.metrics import LogRegMetricsCollector
     from mpj_spark.applications.logreg.partition import partition_and_init_spark
+    from mpj_spark.core.file_manager import remove_run_partitions
 
     t_total_start = time.perf_counter()
     collector = LogRegMetricsCollector(rank=rank, output_dir=metrics_output_dir)
@@ -341,6 +342,9 @@ def run_logreg_allreduce(
 
     data_rdd.unpersist()
     spark.stop()
+    comm.Barrier()  # every rank is done reading its partition
+    if rank == 0:
+        remove_run_partitions(partition_path)
 
     return {
         "weights": w.tolist(),

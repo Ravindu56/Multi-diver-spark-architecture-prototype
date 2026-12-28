@@ -57,12 +57,15 @@ def allreduce_centroids(
     local_sums: np.ndarray,
     local_counts: np.ndarray,
     points_rdd,
+    seed: int = 42,
+    iteration: int = 0,
 ) -> np.ndarray:
     """
     Aggregate local centroid sums and counts across all MPI ranks and
     compute the new global centroid array.  Buffer-level MPI.SUM Allreduce
     on local_sums (K x D) and local_counts (K,).  Empty-cluster guard: rank 0
-    samples a replacement and Bcasts it.
+    samples a replacement and Bcasts it.  The sample is seeded from (seed,
+    iteration, cluster), so a repeated run picks the same replacement.
     """
     from mpi4py import MPI
 
@@ -90,7 +93,8 @@ def allreduce_centroids(
 
     for j in empty_clusters:
         if rank == 0:
-            sample = points_rdd.takeSample(False, 1, seed=int(time.time() * 1000))
+            reseed = int(np.random.SeedSequence([seed, iteration, j]).generate_state(1)[0])
+            sample = points_rdd.takeSample(False, 1, seed=reseed)
             replacement = np.array(sample[0], dtype=np.float64)
         else:
             replacement = np.zeros(d, dtype=np.float64)
@@ -148,6 +152,7 @@ def run_kmeans_allreduce(
     )
     from mpj_spark.applications.kmeans.metrics import KMeansMetricsCollector
     from mpj_spark.applications.kmeans.partition import partition_and_init_spark
+    from mpj_spark.core.file_manager import remove_run_partitions
 
     t_total_start = time.perf_counter()
 
@@ -213,7 +218,6 @@ def run_kmeans_allreduce(
     comm.Barrier()
     logger.info("[rank %d] Barrier passed — entering iteration loop", rank)
 
-    prev_centroids = np.zeros_like(centroids)
     converged = False
 
     # Main loop: Steps 3 + 4 + 5 + 6
@@ -227,7 +231,9 @@ def run_kmeans_allreduce(
 
         t_sync_start = time.perf_counter()
 
-        new_centroids = allreduce_centroids(comm, rank, local_sums, local_counts, points_rdd)
+        new_centroids = allreduce_centroids(
+            comm, rank, local_sums, local_counts, points_rdd, seed=seed, iteration=iteration
+        )
 
         global_wcss_arr = np.array([local_wcss], dtype=np.float64)
         global_wcss_buf = np.zeros(1, dtype=np.float64)
@@ -239,7 +245,7 @@ def run_kmeans_allreduce(
         global_wcss = float(global_wcss_buf[0])
 
         converged, centroid_shift = check_and_broadcast(
-            comm, rank, new_centroids, prev_centroids, tol, iteration
+            comm, rank, new_centroids, centroids, tol, iteration
         )
 
         sync_time = time.perf_counter() - t_sync_start
@@ -265,7 +271,6 @@ def run_kmeans_allreduce(
             global_wcss,
         )
 
-        prev_centroids = centroids
         centroids = new_centroids
 
         if converged:
@@ -281,6 +286,16 @@ def run_kmeans_allreduce(
     # Step 6: run-level record + file output
     total_time = time.perf_counter() - t_total_start
 
+    # Score the centroids that are returned. The loop's global_wcss belongs to the
+    # centroids that ENTERED each iteration. Outside total_time: reporting, not training.
+    final_buf = np.zeros(1, dtype=np.float64)
+    comm.Allreduce(
+        [np.array([_compute_local_wcss(points_rdd, centroids)], dtype=np.float64), MPI.DOUBLE],
+        [final_buf, MPI.DOUBLE],
+        op=MPI.SUM,
+    )
+    final_wcss = float(final_buf[0])
+
     collector.record_run(
         total_time_s=total_time,
         iterations_run=len(collector._iterations),
@@ -288,6 +303,7 @@ def run_kmeans_allreduce(
         k=k,
         dataset_size=total_points,
         num_ranks=size,
+        final_wcss=final_wcss,
     )
     collector.to_csv()
     collector.to_json()
@@ -304,11 +320,15 @@ def run_kmeans_allreduce(
 
     points_rdd.unpersist()
     spark.stop()
+    comm.Barrier()  # every rank is done reading its partition
+    if rank == 0:
+        remove_run_partitions(partition_path)
 
     return {
         "global_centroids": centroids.tolist(),
         "iterations_run": len(collector._iterations),
         "converged": converged,
+        "final_wcss": final_wcss,
         "metrics": collector.summary_table(),
         "run_summary": collector._run,
         "rank": rank,
@@ -441,6 +461,7 @@ if __name__ == "__main__":
         print("  Run complete — rank 0 summary")
         print(f"  converged      : {result['converged']}")
         print(f"  iterations_run : {result['iterations_run']}")
+        print(f"  final_wcss     : {result['final_wcss']:.4f}")
         print(f"  total_time_s   : {result['total_time_s']}s")
         print(f"  output dir     : {args.output}")
         print("=" * 60 + "\n")

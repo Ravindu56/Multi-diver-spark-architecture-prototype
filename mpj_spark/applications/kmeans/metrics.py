@@ -209,9 +209,11 @@ class KMeansMetricsCollector:
         k: int,
         dataset_size: int,
         num_ranks: int,
+        final_wcss: float | None = None,
     ) -> None:
         """
         Record run-level summary.  Call exactly once after the loop exits.
+        ``final_wcss`` (global WCSS of the returned centroids) is stored when given.
         Computes throughput = dataset_size / total_time_s.
         """
         throughput = round(dataset_size / total_time_s, 2) if total_time_s > 0 else 0.0
@@ -225,6 +227,8 @@ class KMeansMetricsCollector:
             "num_ranks": int(num_ranks),
             "throughput": throughput,
         }
+        if final_wcss is not None:
+            self._run["final_wcss"] = round(float(final_wcss), 4)
         logger.info(
             "[rank %d] Run complete: %d iters, converged=%s, total=%.2fs, throughput=%.0f pts/s",
             self.rank,

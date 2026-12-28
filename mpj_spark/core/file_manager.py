@@ -23,8 +23,29 @@
 import math
 import os
 import shutil
+import time
+import uuid
 
 from mpj_spark.config import SHARED_STORAGE_PATH
+
+_RUN_DIR_PREFIX = "run-"
+
+
+def new_run_id() -> str:
+    """Unique, time-ordered id for one job; names the job's partition folder."""
+    return f"{_RUN_DIR_PREFIX}{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
+
+
+def remove_run_partitions(partition_path: str) -> None:
+    """Delete the run folder that holds ``partition_path``.
+
+    Only ``.../partitions/run-*`` folders are removed. Any other path is left alone, so a
+    caller-supplied file can never take its neighbours with it.
+    """
+    run_dir = os.path.dirname(os.path.abspath(partition_path))
+    parent = os.path.basename(os.path.dirname(run_dir))
+    if parent == "partitions" and os.path.basename(run_dir).startswith(_RUN_DIR_PREFIX):
+        shutil.rmtree(run_dir, ignore_errors=True)
 
 
 class MPJSparkFileManager:
@@ -34,9 +55,11 @@ class MPJSparkFileManager:
     return metadata only (key paper principle — Section IV.C).
     """
 
-    def __init__(self, shared_storage_path: str = SHARED_STORAGE_PATH):
+    def __init__(self, shared_storage_path: str = SHARED_STORAGE_PATH, run_id: str | None = None):
+        """``run_id`` puts the partitions in their own folder, so concurrent jobs on the
+        same storage cannot overwrite each other."""
         self.shared_storage_path = shared_storage_path
-        self.partitions_dir = os.path.join(shared_storage_path, "partitions")
+        self.partitions_dir = os.path.join(shared_storage_path, "partitions", run_id or "")
         os.makedirs(self.partitions_dir, exist_ok=True)
 
     # ----------------------------------------------------------
