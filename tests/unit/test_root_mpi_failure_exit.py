@@ -29,7 +29,7 @@ def root_mpi(monkeypatch):
     orig_mod = sys.modules.pop(_MODULE, None)
     orig_attr = getattr(core, "root_mpi", _MISSING)
     monkeypatch.setitem(
-        sys.modules, "mpi4py", SimpleNamespace(MPI=SimpleNamespace(UNDEFINED=-32766))
+        sys.modules, "mpi4py", SimpleNamespace(MPI=SimpleNamespace(UNDEFINED=-32766, ANY_SOURCE=-1))
     )
     module = importlib.import_module(_MODULE)
     yield module
@@ -71,7 +71,7 @@ class _FakeComm:
             return "ready"
         if tag == self.module.TAG_RESULT:
             return {
-                "worker_id": source - 1,
+                "worker_id": 1,  # the second worker reports first
                 "status": "error",
                 "error": "boom: not wired",
                 "result": None,
@@ -85,7 +85,7 @@ class _FakeComm:
 def test_worker_failure_makes_root_exit_with_status_1(root_mpi, monkeypatch, capsys):
     monkeypatch.setattr(
         "mpj_spark.core.root_process.dynamic_partition",
-        lambda input_file, n, data_dir: [f"part_{i}.csv" for i in range(n)],
+        lambda input_file, n, data_dir, run_id: [f"part_{i}.csv" for i in range(n)],
     )
     monkeypatch.setattr("mpj_spark.utils.dev_logger.DevLogger", _FakeLogger)
 
@@ -102,5 +102,5 @@ def test_worker_failure_makes_root_exit_with_status_1(root_mpi, monkeypatch, cap
 
     assert excinfo.value.code == 1
     out = capsys.readouterr().out
-    assert "2 worker(s) failed. Aborting." in out
-    assert "boom: not wired" in out
+    assert "A worker failed. Aborting." in out
+    assert "Worker rank 2 (worker 1) FAILED: boom: not wired" in out

@@ -61,6 +61,12 @@ code that produced a result is the commit hash in `results/collection_manifest.t
    synchronisation overhead. Their `epoch_time_s`, loss and weights are unaffected; the
    fix also drops one `count()` pass per epoch, so their epoch times are slightly longer.
 
+10. **Changes of December 2026.** K-Means Allreduce iteration counts, LogReg `none` and
+    `ps_sync_fedavg_queue`, K-Means Total WCSS for `gossip` and `ps_async`, and all load and
+    processing times on the coordinated path changed meaning (see `CHANGELOG.md`). Do not mix
+    results from before and after. K-Means files generated earlier cannot be recreated from
+    their seed; identify them by MD5.
+
 ## Reproduce
 
 ```bash

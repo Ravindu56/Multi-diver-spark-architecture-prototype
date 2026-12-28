@@ -90,6 +90,8 @@ import numpy as np
 from pyspark import RDD
 from pyspark.sql import SparkSession
 
+from mpj_spark.utils.load_timer import timed_load
+
 logger = logging.getLogger(__name__)
 
 # Upper bound on the float64 elements of the (rows x K x D) difference tensor built per
@@ -161,6 +163,7 @@ def _chunk_source(points_rdd):
 # ---------------------------------------------------------------------------
 
 
+@timed_load()
 def load_partition_rdd(spark: SparkSession, partition_path: str) -> RDD:
     """
     Load a numeric CSV partition file into a cached numpy-row RDD.

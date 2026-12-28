@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor bump = new project phase).
 
+## [Unreleased]
+
+### Changed (results are not comparable with earlier runs)
+- LogReg `none` and `ps_sync_fedavg_queue` use the same objective and warm-started solver as
+  the other coordinated modes. They used to refit Spark MLlib from zero every round.
+- K-Means Allreduce compares consecutive centroid sets, so it can stop earlier. The shift used
+  to span two iterations.
+- The root scores the one final model of every K-Means and LogReg mode over all rows, outside
+  the timed section. Total WCSS used to sum the scores of different local models.
+- Load time is measured and is no longer part of processing time.
+- `main_mpi --generate` has no default: a missing input file is an error unless it is given.
+
+### Added
+- K-Means `--sync-mode none`, and `allreduce_mpi` on the coordinated path.
+- `run_manifest.json` per run: commit, sync mode, parameters, dataset MD5, dropped rows.
+- `kmeans_hybrid_channels_rank*.csv` with both channel times.
+- A warning when a rank may use fewer CPUs than its core budget.
+
+### Fixed
+- Coordinated runs partition into `MPJ_SHARED_STORAGE`, and each run uses its own folder.
+- A failed worker or Spark session ends the whole job instead of blocking it.
+- K-Means data generation honours `--seed`; empty clusters are reseeded from the run seed.
+- K-Means parameter-server logs are no longer saved under `logreg_` names.
+- `pip install .` installs scipy, scikit-learn and joblib.
+- `mpj_spark_mpi.py` runs the current entry point. README commands match the code.
+
+### Removed
+- `--gossip-threshold`, `--gossip-max-rounds`, `--global-seed`, `--reassign`: they crashed or had
+  no effect. `--gossip` now means `--sync-mode gossip`.
+- The Compose file publishes SSH port 2222 on localhost only.
+
 ## [0.4.0] - 2026-10-15 (pre-release)
 
 Phase 6 groundwork: data collection and a fair single-driver baseline (Objectives 2b, 2d).

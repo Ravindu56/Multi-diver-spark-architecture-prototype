@@ -116,6 +116,24 @@ def _resolve_cores(cores_override: int = None) -> tuple:
     return TOTAL_CORES, "nproc(TOTAL_CORES)"
 
 
+def warn_if_bound_below(cores: int) -> bool:
+    """Warn when this process may use fewer CPUs than its core budget.
+
+    Open MPI can bind a rank to one core whatever ``--cores`` says; Spark would then run
+    ``cores`` threads on it and the timings would be wrong without any error.
+    """
+    if not hasattr(os, "sched_getaffinity"):  # not available on macOS
+        return False
+    visible = len(os.sched_getaffinity(0))
+    if visible >= cores:
+        return False
+    print(
+        f"WARNING: this rank may use {visible} CPU(s) but its core budget is {cores}. "
+        "Set OMPI_MCA_hwloc_base_binding_policy=none (or mpirun --bind-to none)."
+    )
+    return True
+
+
 def build_spark_session(
     app_name: str,
     cores_override: int = None,
@@ -131,6 +149,7 @@ def build_spark_session(
 
     # ── CPU allocation ─────────────────────────────────────────────────────
     cores, cores_source = _resolve_cores(cores_override)
+    warn_if_bound_below(cores)
 
     # ── RAM allocation ─────────────────────────────────────────────────────
     env_mem = os.environ.get("SPARK_DRIVER_MEMORY", "").strip()

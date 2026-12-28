@@ -144,6 +144,7 @@ RUN chmod +x /entrypoint.sh
 # ---------------------------------------------------------------------------
 ARG GIT_COMMIT=unknown
 ARG BUILD_VERSION=unknown
+ENV MPJ_GIT_COMMIT=$GIT_COMMIT
 LABEL org.opencontainers.image.revision=$GIT_COMMIT
 LABEL org.opencontainers.image.version=$BUILD_VERSION
 

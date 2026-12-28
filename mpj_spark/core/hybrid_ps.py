@@ -106,9 +106,9 @@ def _serve(
     }
 
 
-def _write_scalar_csv(records: list[dict[str, Any]], results_dir: str) -> str:
+def _write_scalar_csv(records: list[dict[str, Any]], results_dir: str, label: str) -> str:
     os.makedirs(results_dir, exist_ok=True)
-    path = os.path.join(results_dir, "logreg_hybrid_scalar_ps.csv")
+    path = os.path.join(results_dir, f"{label.lower()}_hybrid_scalar_ps.csv")
     fieldnames = ["iteration", "intercept", "elapsed_s"]
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -140,6 +140,6 @@ def run_logreg_hybrid_scalar_ps(
         tag_down=tag_down,
         label=label,
     )
-    csv_path = _write_scalar_csv(result.pop("round_records"), results_dir)
+    csv_path = _write_scalar_csv(result.pop("round_records"), results_dir, label)
     print(f"  [{label} Hybrid PS] Scalar round log : {csv_path}")
     return result

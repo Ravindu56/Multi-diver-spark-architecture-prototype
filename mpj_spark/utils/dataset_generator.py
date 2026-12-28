@@ -37,7 +37,10 @@ def generate_text_dataset(output_path: str, size_mb: int):
     print(f"[DatasetGen] Written {os.path.getsize(output_path) / (1024 * 1024):.1f} MB")
 
 
-def generate_numeric_dataset(output_path: str, size_mb: int, num_features: int = 10):
+def generate_numeric_dataset(
+    output_path: str, size_mb: int, num_features: int = 10, seed: int = 42
+):
+    rng = random.Random(seed)
     target = size_mb * 1024 * 1024
     row_template = ",".join(["{:.6f}"] * num_features) + "\n"
     CENTRES = [[2.0] * num_features, [8.0] * num_features, [15.0] * num_features]
@@ -48,8 +51,8 @@ def generate_numeric_dataset(output_path: str, size_mb: int, num_features: int =
     written = 0
     with open(output_path, "w") as f:
         while written < target:
-            centre = random.choice(CENTRES)
-            row = row_template.format(*[c + random.gauss(0, 1.5) for c in centre])
+            centre = rng.choice(CENTRES)
+            row = row_template.format(*[c + rng.gauss(0, 1.5) for c in centre])
             f.write(row)
             written += len(row.encode())
     print(f"[DatasetGen] Written {os.path.getsize(output_path) / (1024 * 1024):.1f} MB")

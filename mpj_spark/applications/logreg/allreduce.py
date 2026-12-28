@@ -231,6 +231,9 @@ def run_logreg_allreduce(
     )
     from mpj_spark.applications.logreg.metrics import LogRegMetricsCollector
     from mpj_spark.applications.logreg.partition import partition_and_init_spark
+    from mpj_spark.core.file_manager import remove_run_partitions
+    from mpj_spark.core.sync_modes import MODE_ALLREDUCE_MPI
+    from mpj_spark.utils.run_manifest import write_run_manifest
 
     t_total_start = time.perf_counter()
     collector = LogRegMetricsCollector(rank=rank, output_dir=metrics_output_dir)
@@ -326,12 +329,13 @@ def run_logreg_allreduce(
             break
 
     total_time_s = time.perf_counter() - t_total_start
+    local_rows = data_rdd.count()
 
     collector.record_run(
         total_time_s=total_time_s,
         epochs_run=epoch + 1,
         converged=converged,
-        dataset_size=data_rdd.count(),
+        dataset_size=local_rows,
         num_ranks=size,
         learning_rate=learning_rate,
         tol=tol,
@@ -339,8 +343,28 @@ def run_logreg_allreduce(
     collector.to_csv()
     collector.to_json()
 
+    rows_used = comm.allreduce(local_rows)
     data_rdd.unpersist()
     spark.stop()
+    comm.Barrier()  # every rank is done reading its partition
+    if rank == 0:
+        remove_run_partitions(partition_path)
+        write_run_manifest(
+            metrics_output_dir,
+            app="logreg",
+            sync_mode=MODE_ALLREDUCE_MPI,
+            input_file=input_file,
+            num_drivers=size,
+            rows_used=rows_used,
+            params={
+                "epochs": max_epochs,
+                "lr": learning_rate,
+                "reg": reg_param,
+                "tol": tol,
+                "features": num_features,
+                "cores_per_driver": _cores,
+            },
+        )
 
     return {
         "weights": w.tolist(),

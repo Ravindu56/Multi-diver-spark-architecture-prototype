@@ -17,10 +17,12 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import IntegerType
 
 from mpj_spark.core.warm_start_lr import warm_lbfgs
+from mpj_spark.utils.load_timer import timed_load
 
 SOLVER = "warm_lbfgs"
 
 
+@timed_load()
 def load_points(spark, partition_path: str, num_features: int, who: str):
     """Read + clean one partition; return (df_base, points_rdd, row_count).
 

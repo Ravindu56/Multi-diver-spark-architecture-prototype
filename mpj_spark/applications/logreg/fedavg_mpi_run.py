@@ -48,6 +48,7 @@ from pyspark.sql.types import DoubleType, IntegerType, StructField, StructType
 from mpj_spark.applications.logreg.warm_common import model_loss
 from mpj_spark.core.sync_modes import MODE_PS_SYNC_FEDAVG_MPI
 from mpj_spark.core.warm_start_lr import spark_loss_grad, warm_lbfgs
+from mpj_spark.utils.load_timer import timed_load
 
 SOLVER = "warm_lbfgs"
 DEFAULT_LOSS_TOL = 1e-4
@@ -132,6 +133,7 @@ def run(
     results_dir: str = "results",
     local_epochs: int = 5,
     loss_tol: float = DEFAULT_LOSS_TOL,
+    sync_mode: str = MODE_PS_SYNC_FEDAVG_MPI,
 ) -> dict[str, Any]:
     """Execute LogReg training with periodic FedAvg over MPI collectives.
 
@@ -160,6 +162,9 @@ def run(
     loss_tol : float
         Stop when the relative change of the global loss between consecutive
         rounds is <= loss_tol.  0 (or negative) disables early stopping.
+    sync_mode : str
+        Label for the records.  nosync_run and queue_run reuse this loop with
+        their own ``comm``, so every mode has the same objective and solver.
 
     Returns
     -------
@@ -169,30 +174,31 @@ def run(
     if spark is None:
         raise RuntimeError(f"[FedAvg MPI Worker {rank}] No active SparkSession found.")
 
-    schema = _build_schema(num_features)
-    df_raw = spark.read.csv(partition_path, schema=schema, header=False)
-    df_base = (
-        df_raw.filter(F.col("f0").isNotNull())
-        .dropna()
-        .withColumn("label", F.col("label").cast(IntegerType()))
-        .cache()
-    )
-
-    feature_cols = [f"f{i}" for i in range(num_features)]
-    row_count = df_base.count()
-
-    if row_count == 0:
-        raise RuntimeError(
-            f"[FedAvg MPI Worker {rank}] Partition is empty after cleaning: {partition_path}"
+    with timed_load():
+        schema = _build_schema(num_features)
+        df_raw = spark.read.csv(partition_path, schema=schema, header=False)
+        df_base = (
+            df_raw.filter(F.col("f0").isNotNull())
+            .dropna()
+            .withColumn("label", F.col("label").cast(IntegerType()))
+            .cache()
         )
 
-    nf = num_features
-    points = (
-        df_base.select(*feature_cols, "label")
-        .rdd.map(lambda row: (np.asarray(row[:nf], dtype=np.float64), float(row[nf])))
-        .cache()
-    )
-    points.count()
+        feature_cols = [f"f{i}" for i in range(num_features)]
+        row_count = df_base.count()
+
+        if row_count == 0:
+            raise RuntimeError(
+                f"[FedAvg MPI Worker {rank}] Partition is empty after cleaning: {partition_path}"
+            )
+
+        nf = num_features
+        points = (
+            df_base.select(*feature_cols, "label")
+            .rdd.map(lambda row: (np.asarray(row[:nf], dtype=np.float64), float(row[nf])))
+            .cache()
+        )
+        points.count()
     loss_grad = spark_loss_grad(points, num_features, reg_param, row_count)
 
     current_weights: list[float] | None = None
@@ -224,7 +230,7 @@ def run(
         gathered = comm.gather(local_payload, root=0)
 
         global_payload: dict[str, Any] | None = None
-        if rank == 0 and gathered is not None:
+        if gathered is not None:  # only the aggregating rank gets the list
             total_rows = sum(m["row_count"] for m in gathered)
             avg_w = np.zeros(num_features)
             avg_b = 0.0
@@ -260,7 +266,7 @@ def run(
         iter_metrics.append(
             {
                 "worker_id": rank,
-                "sync_mode": MODE_PS_SYNC_FEDAVG_MPI,
+                "sync_mode": sync_mode,
                 "iteration": iteration + 1,
                 "iter_time_s": round(iter_time, 6),
                 "weight_norm": round(global_norm, 8),
@@ -315,5 +321,5 @@ def run(
         "loss_tol": loss_tol,
         "partition_path": partition_path,
         "iter_metrics": iter_metrics,
-        "sync_mode": MODE_PS_SYNC_FEDAVG_MPI,
+        "sync_mode": sync_mode,
     }

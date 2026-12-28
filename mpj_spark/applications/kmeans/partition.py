@@ -63,7 +63,7 @@ import os
 from pyspark.sql import SparkSession
 
 from mpj_spark.config import SHARED_STORAGE_PATH
-from mpj_spark.core.file_manager import MPJSparkFileManager
+from mpj_spark.core.file_manager import MPJSparkFileManager, new_run_id
 from mpj_spark.workers.spark_session import build_spark_session
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,9 @@ def partition_and_init_spark(
             n_workers,
             shared_storage_path,
         )
-        file_manager = MPJSparkFileManager(shared_storage_path=shared_storage_path)
+        file_manager = MPJSparkFileManager(
+            shared_storage_path=shared_storage_path, run_id=new_run_id()
+        )
         metadata_list = file_manager.dynamic_partition(
             input_file_path=input_file,
             num_workers=n_workers,

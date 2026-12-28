@@ -103,8 +103,7 @@ def ensure_kmeans_dataset(
     size_mb     : approximate file size in MB
     num_features: number of numeric feature columns
     force       : if True, regenerate even if the file exists
-    seed        : unused (numeric generator does not take a seed; included
-                  for API symmetry with ensure_logreg_dataset)
+    seed        : random seed; the same seed, size and feature count give the same file
 
     Returns
     -------
@@ -123,6 +122,7 @@ def ensure_kmeans_dataset(
         output_path=path,
         size_mb=size_mb,
         num_features=num_features,
+        seed=seed,
     )
     return os.path.abspath(path)
 

@@ -55,6 +55,9 @@ class FakeComm:
     def bcast(self, obj, root=0):
         return obj
 
+    def allreduce(self, obj):
+        return obj * self.size
+
     def Barrier(self):  # noqa: N802 (mpi4py API)
         pass
 
@@ -197,11 +200,13 @@ def test_loss_pass_is_timed_separately_from_sync(stubbed_runner, tmp_path):
     rows, counter = stubbed_runner
     comm = FakeComm(size=1)
 
+    source = tmp_path / "in.csv"
+    source.write_text("1,2\n")
     result = ar.run_logreg_allreduce(
         comm=comm,
         rank=0,
         size=1,
-        input_file="/unused.csv",
+        input_file=str(source),
         max_epochs=3,
         learning_rate=0.5,
         tol=0.0,  # never converge: run all epochs

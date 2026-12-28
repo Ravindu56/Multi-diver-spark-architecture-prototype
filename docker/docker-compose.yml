@@ -146,7 +146,7 @@ services:
 
     ports:
       # Optional host access for SSH troubleshooting.
-      - "2222:22"
+      - "127.0.0.1:2222:22"
 
       # Spark UI for rank 0.
       - "${SPARK_UI_PORT_BASE}:4040"
