@@ -36,6 +36,8 @@
 # =============================================================
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # =============================================================
 # Section 1: baseline_spark.py  (WordCount baseline)
 # =============================================================
@@ -93,6 +95,20 @@ class TestBaselineSparkCoreBudget:
         """num_workers=1 → cores = 22 // 1 = 22."""
         results, _ = self._run(num_workers=1)
         assert isinstance(results, list)
+
+    @pytest.mark.parametrize(
+        ("cores", "threads", "expected"), [(None, None, 11), (5, None, 5), (5, 10, 10)]
+    )
+    def test_thread_budget(self, cores, threads, expected):
+        """--baseline-threads sets the real thread count, not only the table label."""
+        from mpj_spark.applications import baseline_spark
+
+        with (
+            patch.object(baseline_spark, "build_spark_session") as build,
+            patch("mpj_spark.config.TOTAL_CORES", 22),
+        ):
+            baseline_spark.run_baseline("f.txt", 2, cores, baseline_threads=threads)
+        assert build.call_args.kwargs["cores_override"] == expected
 
     def test_cores_override_floor_is_one(self):
         """cores_override=0 must be clamped to 1, not raise."""

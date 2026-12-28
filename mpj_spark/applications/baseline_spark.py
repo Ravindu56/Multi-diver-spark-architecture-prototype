@@ -17,7 +17,12 @@ import time
 from mpj_spark.workers.spark_session import build_spark_session
 
 
-def run_baseline(input_file_path: str, num_workers: int = 1, cores_override: int = None) -> tuple:
+def run_baseline(
+    input_file_path: str,
+    num_workers: int = 1,
+    cores_override: int = None,
+    baseline_threads: int = None,
+) -> tuple:
     """
     Standard single-driver Spark WordCount.
     Used as the comparison baseline against multi-driver.
@@ -31,6 +36,9 @@ def run_baseline(input_file_path: str, num_workers: int = 1, cores_override: int
                            Defaults to 1 (baseline gets all cores).
     cores_override  : int — bypass the formula, force this exact core
                            count (from --cores CLI flag). None = auto.
+    baseline_threads : int — total threads for a fair comparison (from
+                           --baseline-threads); wins over cores_override,
+                           as in the K-Means and LogReg baselines.
 
     Returns
     -------
@@ -38,14 +46,19 @@ def run_baseline(input_file_path: str, num_workers: int = 1, cores_override: int
     """
     from mpj_spark.config import TOTAL_CORES
 
-    if cores_override is not None:
+    if baseline_threads is not None:
+        cores = max(1, baseline_threads)
+        budget = "fair: total MPJ threads"
+    elif cores_override is not None:
         cores = max(1, cores_override)
+        budget = "cores_override"
     else:
         cores = max(1, TOTAL_CORES // num_workers)
+        budget = f"{TOTAL_CORES} total cores ÷ {num_workers} workers"
 
     print("\n" + "=" * 70)
     print("  Standard Spark (Single Driver) — BASELINE")
-    print(f"  Thread budget: local[{cores}]  ({TOTAL_CORES} total cores ÷ {num_workers} workers)")
+    print(f"  Thread budget: local[{cores}]  ({budget})")
     print("=" * 70)
 
     t_total_start = time.time()

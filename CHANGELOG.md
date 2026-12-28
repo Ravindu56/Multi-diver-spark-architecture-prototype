@@ -25,6 +25,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - A warning when a rank may use fewer CPUs than its core budget.
 
 ### Fixed
+- `--compare --baseline-threads` applies to the WordCount baseline. It was ignored there, so the
+  baseline had fewer threads than the table said and WordCount speedups were too high.
+- `run_tests.sh` and `sweep_phase2.sh` run the current entry point, stop hiding failures and
+  no longer overwrite earlier logs. `run_sync_benchmark.py --include-m3` starts the Allreduce
+  runner instead of a module that does nothing.
 - Coordinated runs partition into `MPJ_SHARED_STORAGE`, and each run uses its own folder.
 - A failed worker or Spark session ends the whole job instead of blocking it.
 - K-Means data generation honours `--seed`; empty clusters are reseeded from the run seed.
