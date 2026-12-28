@@ -72,6 +72,49 @@ sync overhead, convergence rate.
 | 5 Multi-node Swarm | Partial: infra merged (PR #96). On `run/p5-04-pilots`: VM RAM gate done (3072 MB per VM); LogReg grid done (f10/f50/f200 × Cells A and B, 24/24 pass, `results/p5-05/lr-grid/`); K-Means scope revised (Cell A 50/100/200/500/1024 MB, Cell B 50/100/200 MB; Cell B 500 MB/1 GB infeasible, documented exclusion). K-Means grid not yet run (`~/p5-km-grid.sh`). PR into `dev` after the K-Means grid. See `docs/p5-04-experimental-design.md` |
 | 6 Allocator + evaluation | Partial: 2a data and 2b predictor done (`mpj_spark/resource_prediction/`, `docs/p6-evaluation-report.md`). Allocator #48 and Docker limit enforcement #49 not started. Full 2d comparison not run |
 
+## Phase 5 campaign workflow
+
+Cells (see `docs/p5-04-experimental-design.md`): **A** = 2 workers / 3 MPI ranks,
+**B** = 4 workers / 5 ranks (base stack + `docker/swarm/stack-mpj-spark.4w.yml`, which
+sets `SPARK_DRIVER_MEMORY=480m` and `SLOTS_OVERRIDE=1` on every rank). The 8w
+overlay is historical only.
+
+1. `./scripts/build_and_distribute_image.sh` — always rebuilds from the current checkout
+   and tags the image `mpj-spark:$(git describe --tags --always)`. It refuses a dirty
+   tree (`ALLOW_DIRTY=1` adds a `-dirty-HHMMSS` suffix), smoke-imports the K-Means and
+   LogReg entry points, ships the image to each VM in parallel (save | gzip | ssh | load,
+   no registry), verifies image ID and revision label per node, and writes
+   `scripts/.image-tag` and `scripts/.image-manifest` (git-ignored).
+2. `./scripts/bootstrap_stack.sh` (Cell A) or `./scripts/bootstrap_stack.sh 4w` (Cell B) —
+   deploys `mpj-spark:$IMAGE_TAG` with `--resolve-image never`. It refuses to deploy if
+   the image's `org.opencontainers.image.revision` label differs from `git rev-parse HEAD`
+   (`ALLOW_STALE_IMAGE=1` overrides; don't use it for measured runs), and checks that
+   mpi-root runs the expected tag.
+3. Hand-run one LogReg job in Cell A first, then start the unattended runner:
+   `setsid nohup systemd-inhibit --what=sleep:idle --why="P5 runs" ./scripts/p5_run_cell.sh A > cellA.driver.log 2>&1 < /dev/null &`
+
+`scripts/p5_run_cell.sh` grid (all overridable by env vars; `DRY_RUN=1` prints the plan only):
+- K-Means Allreduce (`mpj_spark.applications.kmeans.allreduce`), k=5, max-iter 20.
+  `KM_SIZES` defaults per cell: A = 50, 100, 200, 500, 1024 MB; B = 50, 100, 200 MB
+  (Cell B 500 MB / 1 GB is a documented exclusion at 3072 MB per VM). Empty `KM_SIZES=`
+  skips K-Means.
+- LogReg Allreduce (`mpj_spark.applications.logreg.cli`, every rank including rank 0
+  computes): `LR_FEATS` 10, 50, 200 features at `LR_SIZE` 100 MB, 30 epochs, lr 0.01.
+- `REPS=4`: rep 0 is a pilot and is not a measured sample; reps 1–3 are measured. A
+  failed pilot marks that configuration infeasible (`infeasible.txt`) and skips its reps.
+- No automatic retries. Failed runs keep their logs and are excluded from timing.
+  Per-run timeout `TMO=5400` s, cool-down `COOL=60` s.
+- Output goes to `~/p5-runs/<timestamp>-cell<A|B>/` on the host: `runlog.csv`
+  (name, cell, np, workload, param, rep, rc, wall_s, start), `meta.txt` with the commit
+  and plan, and per run `run.log`, vmstat and PSI samples (1 s) from the host and each VM,
+  `free -m` before and after, stack state before and after, and the app results copied
+  from NFS (`/srv/mpj-share/results/p5-04/`).
+- Defaults assume manager 192.168.122.224 and VMs 192.168.122.224 / .27 / .7 over
+  overlay CIDR 10.0.1.0/24 (`MGR`, `VMS`, `CIDR`).
+
+When reporting Phase 5 numbers: use only measured reps with rc=0, state the image tag and
+commit for every cell, and note that `wall_s` includes Spark startup.
+
 Known issues to respect:
 - The predictor under-predicts beyond the measured range: the allocator must use the upper
   bound there, not the point estimate. K-Means CPU p95 upper-bound coverage is 75% vs a
@@ -108,6 +151,8 @@ Known issues to respect:
   bump = new phase).
 - Commit style: conventional commits with a phase scope, for example `feat(p6-03): ...`.
 - Generated numbers in reports come from scripts, never typed in by hand.
+- Swarm deployments use the version-tagged image, never `mpj-spark:latest`. Commit before
+  building an image for measured runs, so the tag and revision label identify the code.
 
 ## Literature guidance
 
