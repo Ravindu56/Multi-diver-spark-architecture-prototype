@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     from mpi4py import MPI
 
     from mpj_spark.applications.logreg.allreduce import run_logreg_allreduce
+    from mpj_spark.utils.mpi_abort import abort_on_error
 
     comm = MPI.COMM_WORLD
     rank = comm.Get_rank()
@@ -54,27 +55,28 @@ def main(argv: list[str] | None = None) -> int:
         datefmt="%H:%M:%S",
         stream=sys.stderr,
     )
-    os.makedirs(args.output, exist_ok=True)
+    with abort_on_error(comm):
+        os.makedirs(args.output, exist_ok=True)
 
-    if rank == 0:
-        print(
-            f"LogReg Allreduce: ranks={size} epochs={args.epochs} lr={args.lr} "
-            f"reg={args.reg_param} tol={args.tol} input={args.input} output={args.output}",
-            flush=True,
+        if rank == 0:
+            print(
+                f"LogReg Allreduce: ranks={size} epochs={args.epochs} lr={args.lr} "
+                f"reg={args.reg_param} tol={args.tol} input={args.input} output={args.output}",
+                flush=True,
+            )
+
+        result = run_logreg_allreduce(
+            comm=comm,
+            rank=rank,
+            size=size,
+            input_file=args.input,
+            max_epochs=args.epochs,
+            learning_rate=args.lr,
+            reg_param=args.reg_param,
+            tol=args.tol,
+            cores_override=args.cores,
+            metrics_output_dir=args.output,
         )
-
-    result = run_logreg_allreduce(
-        comm=comm,
-        rank=rank,
-        size=size,
-        input_file=args.input,
-        max_epochs=args.epochs,
-        learning_rate=args.lr,
-        reg_param=args.reg_param,
-        tol=args.tol,
-        cores_override=args.cores,
-        metrics_output_dir=args.output,
-    )
 
     if rank == 0:
         summary = result["run_summary"]
