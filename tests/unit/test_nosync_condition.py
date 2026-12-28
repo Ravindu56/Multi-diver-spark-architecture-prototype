@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -62,6 +63,9 @@ class SelfComm:
 
     def bcast(self, obj, root=0):
         return obj
+
+    def Barrier(self):  # noqa: N802
+        pass
 
 
 class ListRDD:
@@ -236,6 +240,48 @@ def test_kmeans_none_merges_clusters_by_row_count(world, monkeypatch, tmp_path):
         np.testing.assert_allclose(r["global_centroids"], expected, rtol=1e-9)
     assert out[0]["final_wcss"] == pytest.approx(sum(wcss(ListRDD(p), expected) for p in parts))
     assert json.loads((tmp_path / "out" / "run_manifest.json").read_text())["sync_mode"] == "none"
+
+
+def test_waiting_for_a_slow_rank_is_not_counted_as_exchange(world, monkeypatch, tmp_path):
+    delay = 0.15
+    (tmp_path / "in.csv").write_text("1,2\n" * 6)
+
+    def stats(rdd, c):
+        if rdd.rows == "slow":
+            time.sleep(delay)
+        return np.ones((1, 2)), np.ones(1)
+
+    class Rows(ListRDD):
+        def count(self):
+            return 2
+
+    monkeypatch.setattr(
+        km_partition,
+        "partition_and_init_spark",
+        lambda **kw: (str(kw["rank"]), SimpleNamespace(stop=lambda: None)),
+    )
+    monkeypatch.setattr(
+        local_iteration, "load_partition_rdd", lambda s, p: Rows("slow" if p == "1" else "fast")
+    )
+    monkeypatch.setattr(local_iteration, "init_centroids", lambda *a, **k: np.zeros((1, 2)))
+    monkeypatch.setattr(local_iteration, "compute_local_stats", stats)
+    monkeypatch.setattr(km, "_compute_local_wcss", lambda p, c: 1.0)
+    out = world(
+        lambda comm, rank: km.run_kmeans_allreduce(
+            comm,
+            rank,
+            SIZE,
+            str(tmp_path / "in.csv"),
+            k=1,
+            max_iter=1,
+            metrics_output_dir=str(tmp_path / "out"),
+        )
+    )
+    rows = [r["metrics"][0] for r in out]
+    for fast in (rows[0], rows[2]):
+        assert fast["wait_time_s"] > 0.8 * delay
+        assert fast["sync_time_s"] - fast["wait_time_s"] < 0.5 * delay
+    assert rows[1]["wait_time_s"] < 0.5 * delay  # the slow rank does not wait
 
 
 @pytest.mark.parametrize("runner", [lr.run_logreg_allreduce, km.run_kmeans_allreduce])

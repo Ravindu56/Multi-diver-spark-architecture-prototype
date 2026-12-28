@@ -268,3 +268,20 @@ def test_driver_container_usage(tmp_path):
     log("w2", "mpi-worker-2", 1.5, 800)
     row = sr.to_row(sr.summarize([str(d)])[0])
     assert (row["driver_cpu_p95"], row["driver_mem_mb"]) == (1.5, 800)
+
+
+def test_sync_is_split_into_wait_and_exchange(tmp_path, lr_dir):
+    d = tmp_path / "split"
+    d.mkdir()
+    (d / "runlog.csv").write_text(RUNLOG_HEADER + "a,A,3,logreg,f10,1,0,30,t\n")
+    _lr_run(d, "a", 20.0, "0.6")
+    for rank, wait in enumerate((0.2, 0.0)):
+        path = d / "a" / "a" / f"logreg_rank{rank}_epochs.csv"
+        with open(path, newline="") as fh:
+            rows = [dict(r, wait_time_s=wait) for r in csv.DictReader(fh)]
+        _write_csv(path, list(rows[0]), rows)
+    row = sr.to_row(sr.summarize([str(d)])[0])
+    assert (row["sync_s"], row["wait_s"], row["comm_s"]) == (0.25, 0.1, 0.15)
+
+    old = sr.to_row(sr.summarize([str(lr_dir)])[0])  # recorded without wait_time_s
+    assert old["wait_s"] == old["comm_s"] == ""

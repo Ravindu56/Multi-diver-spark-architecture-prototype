@@ -12,6 +12,8 @@ Per configuration it reports:
   - setup_s          app_s - sum of iteration/epoch times (partition, Spark session, load)
   - per-iteration means over all ranks and iterations: spark, loss pass (LogReg only),
     sync and iteration time, and sync as a percentage of iteration time
+  - wait_s, comm_s   sync split into waiting for slower ranks (barrier) and the exchange;
+    empty for runs recorded before the split
   - iterations run, whether every rep converged, whether every rep ended with the same
     final model on all ranks, and the distinct final objective values
     (score of the returned model over all rows from the run JSON; for older runs without
@@ -98,6 +100,8 @@ CSV_FIELDS = [
     "sync_s",
     "iter_s",
     "sync_pct",
+    "wait_s",
+    "comm_s",
     "rows_per_s",
     "cpu_root_pct",
     "cpu_worker_pct",
@@ -129,6 +133,8 @@ class Config:
     spark: list[float] = field(default_factory=list)
     loss: list[float] = field(default_factory=list)
     sync: list[float] = field(default_factory=list)
+    wait: list[float] = field(default_factory=list)
+    comm: list[float] = field(default_factory=list)
     iters: list[float] = field(default_factory=list)
     throughputs: list[float] = field(default_factory=list)
     cpu_root: list[float] = field(default_factory=list)
@@ -278,6 +284,9 @@ def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
             cfg.spark.append(float(r[spec["spark"]]))
             cfg.sync.append(float(r[spec["sync"]]))
             cfg.iters.append(float(r[spec["iter"]]))
+            if r.get("wait_time_s"):
+                cfg.wait.append(float(r["wait_time_s"]))
+                cfg.comm.append(float(r[spec["sync"]]) - float(r["wait_time_s"]))
             if spec["loss"] and r.get(spec["loss"], "") != "":
                 cfg.loss.append(float(r[spec["loss"]]))
         if iter_sum_rank0 is None:  # first file is rank 0 (sorted)
@@ -367,6 +376,8 @@ def to_row(c: Config) -> dict[str, object]:
         "sync_s": r(sync_mean, 3),
         "iter_s": r(iter_mean, 3),
         "sync_pct": r(None if not iter_mean else 100.0 * sync_mean / iter_mean, 1),
+        "wait_s": r(_mean(c.wait), 3),
+        "comm_s": r(_mean(c.comm), 3),
         "rows_per_s": r(_mean(c.throughputs), 0),
         "cpu_root_pct": r(_mean(c.cpu_root), 1),
         "cpu_worker_pct": r(_mean(c.cpu_worker), 1),

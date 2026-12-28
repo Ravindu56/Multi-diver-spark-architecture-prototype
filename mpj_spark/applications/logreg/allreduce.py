@@ -290,7 +290,10 @@ def run_logreg_allreduce(
         lr_t = _cosine_lr(epoch, max_epochs, lr_max=learning_rate)
 
         # Step 5a — gradient Allreduce + weight update (MPI)
+        # The barrier separates waiting for slower ranks from the exchange itself.
         t_sync = time.perf_counter()
+        train_comm.Barrier()
+        wait_time_s = time.perf_counter() - t_sync
         w, global_grad = allreduce_gradients(
             train_comm, train_size, w, grad_local, learning_rate=lr_t, reg_param=reg_param
         )
@@ -304,6 +307,8 @@ def run_logreg_allreduce(
 
         # Step 5c — loss Allreduce + convergence broadcast (MPI)
         t_sync = time.perf_counter()
+        train_comm.Barrier()
+        wait_time_s += time.perf_counter() - t_sync
         converged, global_loss = allreduce_loss_and_check(
             train_comm, train_rank, train_size, local_loss, prev_loss, tol, epoch
         )
@@ -322,12 +327,13 @@ def run_logreg_allreduce(
             global_loss=global_loss,
             weight_norm=float(np.linalg.norm(w)),
             loss_time_s=loss_time_s,
+            wait_time_s=wait_time_s,
         )
 
         if rank == 0:
             logger.info(
                 "epoch %d/%d  lr=%.5f  |w|=%.4f  |grad|=%.6f  loss=%.6f  "
-                "spark=%.3fs  loss_pass=%.3fs  sync=%.3fs",
+                "spark=%.3fs  loss_pass=%.3fs  sync=%.3fs (wait=%.3fs)",
                 epoch + 1,
                 max_epochs,
                 lr_t,
@@ -337,6 +343,7 @@ def run_logreg_allreduce(
                 spark_time_s,
                 loss_time_s,
                 sync_time_s,
+                wait_time_s,
             )
 
         if converged:

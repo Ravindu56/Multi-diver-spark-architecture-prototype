@@ -18,6 +18,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 - K-Means `--sync-mode none`, and `allreduce_mpi` on the coordinated path.
+- `wait_time_s` in the K-Means and LogReg Allreduce metrics: the part of `sync_time_s` spent
+  waiting for slower ranks, measured with a barrier before each collective.
 - `run_manifest.json` per run: commit, sync mode, parameters, dataset MD5, dropped rows.
 - `kmeans_hybrid_channels_rank*.csv` with both channel times.
 - A warning when a rank may use fewer CPUs than its core budget.
