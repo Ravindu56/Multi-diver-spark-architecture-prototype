@@ -346,6 +346,8 @@ if __name__ == "__main__":
 
     from mpi4py import MPI
 
+    from mpj_spark.utils.mpi_abort import abort_on_error
+
     _comm = MPI.COMM_WORLD
     _rank = _comm.Get_rank()
     _size = _comm.Get_size()
@@ -406,32 +408,33 @@ if __name__ == "__main__":
         stream=sys.stderr,
     )
 
-    os.makedirs(args.output, exist_ok=True)
+    with abort_on_error(_comm):
+        os.makedirs(args.output, exist_ok=True)
 
-    if _rank == 0:
-        print(
-            f"\n{'=' * 60}\n"
-            "  K-Means Allreduce — Phase 3 / Issue #8\n"
-            f"  ranks={_size}  k={args.k}  max_iter={args.max_iter}  "
-            f"tol={args.tol}  seed={args.seed}\n"
-            f"  init=bcast_from_rank0\n"
-            f"  input  : {args.input}\n"
-            f"  output : {args.output}\n"
-            f"{'=' * 60}\n",
-            flush=True,
+        if _rank == 0:
+            print(
+                f"\n{'=' * 60}\n"
+                "  K-Means Allreduce — Phase 3 / Issue #8\n"
+                f"  ranks={_size}  k={args.k}  max_iter={args.max_iter}  "
+                f"tol={args.tol}  seed={args.seed}\n"
+                f"  init=bcast_from_rank0\n"
+                f"  input  : {args.input}\n"
+                f"  output : {args.output}\n"
+                f"{'=' * 60}\n",
+                flush=True,
+            )
+
+        result = run_kmeans_allreduce(
+            comm=_comm,
+            rank=_rank,
+            size=_size,
+            input_file=args.input,
+            k=args.k,
+            max_iter=args.max_iter,
+            tol=args.tol,
+            seed=args.seed,
+            metrics_output_dir=args.output,
         )
-
-    result = run_kmeans_allreduce(
-        comm=_comm,
-        rank=_rank,
-        size=_size,
-        input_file=args.input,
-        k=args.k,
-        max_iter=args.max_iter,
-        tol=args.tol,
-        seed=args.seed,
-        metrics_output_dir=args.output,
-    )
 
     if _rank == 0:
         print("\n" + "=" * 60)

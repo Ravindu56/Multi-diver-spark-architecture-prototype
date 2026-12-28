@@ -165,25 +165,36 @@ echo "[stack] stack file rendered and staged on manager"
 # --- deploy -----------------------------------------------------------------
 # --resolve-image never: the image exists only in each node's local store (no
 # registry), so Swarm must not try to look it up.
-ssh "$SSH_USER@$MANAGER" "docker stack deploy --resolve-image never -c /tmp/stack-mpj-spark.rendered.yml $STACK"
+# --prune: drop services of a previous cell (4w -> base would otherwise leave
+# mpi-worker-3/4 running and using the memory Cell A is measured with).
+ssh "$SSH_USER@$MANAGER" "docker stack deploy --prune --resolve-image never -c /tmp/stack-mpj-spark.rendered.yml $STACK"
 
 # --- wait for convergence (max ~3 min/service) ------------------------------
+# Replicas read 1/1 while Swarm still replaces the old task, so wait for the
+# rolling update to end and for a running task on the expected image.
 for svc in "${SERVICES[@]}"; do
   for i in $(seq 1 36); do
-    rep="$(ssh "$SSH_USER@$MANAGER" \
-      "docker service ls --filter name=${STACK}_${svc} --format '{{.Replicas}}'")"
-    if [[ "$rep" == "1/1" ]]; then
-      echo "[stack]   ${STACK}_${svc}: $rep"
+    state="$(ssh "$SSH_USER@$MANAGER" \
+      "docker service inspect -f '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' ${STACK}_${svc}; \
+       docker service ps ${STACK}_${svc} --filter desired-state=running --format '{{.Image}} {{.CurrentState}}'" || true)"
+    if [[ "${state%%$'\n'*}" != updating && "$state" == *"$IMAGE_REF Running"* ]]; then
+      echo "[stack]   ${STACK}_${svc}: running $IMAGE_REF"
       break
     fi
     if [[ $i -eq 36 ]]; then
-      echo "[stack] ERROR: ${STACK}_${svc} stuck at ${rep:-not-created}"
+      echo "[stack] ERROR: ${STACK}_${svc} did not converge: ${state:-not-created}"
       ssh "$SSH_USER@$MANAGER" "docker service ps --no-trunc ${STACK}_${svc}"
       exit 1
     fi
     sleep 5
   done
 done
+
+# --- acceptance check 0: exactly this cell's services exist ------------------
+WANT_SERVICES="$(printf "${STACK}_%s\n" "${SERVICES[@]}" | sort)"
+GOT_SERVICES="$(ssh "$SSH_USER@$MANAGER" "docker stack services --format '{{.Name}}' $STACK" | sort)"
+[[ "$GOT_SERVICES" == "$WANT_SERVICES" ]] \
+  || { echo "[stack] ERROR: stack services are:"; echo "$GOT_SERVICES"; echo "[stack] expected:"; echo "$WANT_SERVICES"; exit 1; }
 
 # --- acceptance check 1: placement -------------------------------------------
 for pair in "${EXPECTED_PLACEMENT[@]}"; do
