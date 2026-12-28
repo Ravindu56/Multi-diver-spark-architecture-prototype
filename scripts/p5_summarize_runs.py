@@ -16,6 +16,16 @@ Per configuration it reports:
     final model on all ranks, and the distinct final objective values
     (score of the returned model over all rows from the run JSON; for older runs without
     it, the last LogReg global_loss or K-Means global_wcss)
+  - rows_per_s       aggregate throughput: dataset rows over all ranks / wall_s
+  - cpu_root_pct, cpu_worker_pct  busy vCPU share of the root VM and of the worker VMs,
+    mean over the 1 s vmstat samples of the whole run (startup and load included)
+  - mem_root_mb, mem_worker_mb    peak guest memory in use without buffers and page cache
+    (operating system included), the highest over reps and, for workers, over VMs
+  - driver_cpu_p95   p95 of a driver container's CPU use in cores, mean over drivers
+  - driver_mem_mb    peak container memory without inactive page cache, highest driver
+
+Resource columns are empty when a run has no usable VM samples. The root VM is the first
+one in the runner's VMS list, which is also the order in mem-before.txt.
 
 Without synchronisation (condition baseline2) ranks stop independently: iterations is the
 highest rank count, all ranks must converge, and same_model does not apply.
@@ -33,6 +43,7 @@ import argparse
 import csv
 import glob
 import json
+import math
 import os
 import statistics as st
 import sys
@@ -87,6 +98,13 @@ CSV_FIELDS = [
     "sync_s",
     "iter_s",
     "sync_pct",
+    "rows_per_s",
+    "cpu_root_pct",
+    "cpu_worker_pct",
+    "mem_root_mb",
+    "mem_worker_mb",
+    "driver_cpu_p95",
+    "driver_mem_mb",
     "iterations",
     "all_converged",
     "same_model_all_ranks",
@@ -112,6 +130,13 @@ class Config:
     loss: list[float] = field(default_factory=list)
     sync: list[float] = field(default_factory=list)
     iters: list[float] = field(default_factory=list)
+    throughputs: list[float] = field(default_factory=list)
+    cpu_root: list[float] = field(default_factory=list)
+    cpu_worker: list[float] = field(default_factory=list)
+    mem_root: list[float] = field(default_factory=list)
+    mem_worker: list[float] = field(default_factory=list)
+    driver_cpu: list[float] = field(default_factory=list)
+    driver_mem: list[float] = field(default_factory=list)
     failed: int = 0
 
 
@@ -132,6 +157,100 @@ def _metrics_dir(run_dir: str, name: str) -> str:
 def _read_csv(path: str) -> list[dict[str, str]]:
     with open(path, newline="") as fh:
         return list(csv.DictReader(fh))
+
+
+def vm_totals(path: str) -> dict[str, int]:
+    """Guest memory (MB) per VM, in runner order, from mem-before.txt."""
+    totals: dict[str, int] = {}
+    node = None
+    with open(path) as fh:
+        for line in fh:
+            if line.startswith("== "):
+                node = line.split()[1]
+            elif line.startswith("Mem:") and node not in (None, "host"):
+                totals[node] = int(line.split()[1])
+    return totals
+
+
+def vm_usage(path: str, total_mb: int) -> tuple[float, float] | None:
+    """(mean busy CPU %, peak used MB) from one vmstat log, or None without samples.
+
+    The first sample is skipped: vmstat reports averages since boot there.
+    """
+    columns: list[str] = []
+    samples = []
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            parts = line.split()
+            if parts[:2] == ["r", "b"]:
+                columns = parts
+            elif columns and len(parts) >= len(columns) and parts[0].isdigit():
+                samples.append(dict(zip(columns, parts, strict=False)))
+    samples = samples[1:]
+    if not samples:
+        return None
+    busy = st.mean(100 - sum(int(x[k]) for k in ("id", "wa", "st")) for x in samples)
+    reclaimable_kb = min(sum(int(x[k]) for k in ("free", "buff", "cache")) for x in samples)
+    return busy, total_mb - reclaimable_kb / 1024
+
+
+def add_resources(cfg: Config, sample_dir: str) -> None:
+    """Add CPU and memory use of the VMs, if every VM was sampled."""
+    snapshot = os.path.join(sample_dir, "mem-before.txt")
+    if not os.path.isfile(snapshot):
+        return
+    usage = []
+    for node, total_mb in vm_totals(snapshot).items():
+        path = os.path.join(sample_dir, f"vmstat-{node}.log")
+        usage.append(vm_usage(path, total_mb) if os.path.isfile(path) else None)
+    if len(usage) < 2 or None in usage:
+        return
+    root, *workers = usage
+    cfg.cpu_root.append(root[0])
+    cfg.mem_root.append(root[1])
+    cfg.cpu_worker.append(st.mean(w[0] for w in workers))
+    cfg.mem_worker.append(max(w[1] for w in workers))
+
+
+def driver_usage(sample_dir: str) -> dict[str, tuple[float, float]]:
+    """{service: (p95 CPU cores, peak MB)} from the container-<ip>.log files."""
+    series: dict[str, list[tuple[float, float, float]]] = {}
+    for path in glob.glob(os.path.join(sample_dir, "container-*.log")):
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) != 6 or not parts[2].isdigit():
+                    continue
+                t, name, cpu_us, mem, _anon, inactive = parts
+                service = name.split(".")[0].removeprefix("mpj_")
+                used_mb = (int(mem) - int(inactive)) / 2**20
+                series.setdefault(service, []).append((float(t), int(cpu_us) / 1e6, used_mb))
+    usage = {}
+    for service, points in series.items():
+        points.sort()
+        cores = sorted(
+            (c1 - c0) / (t1 - t0)
+            for (t0, c0, _), (t1, c1, _) in zip(points, points[1:], strict=False)
+            if t1 > t0
+        )
+        if cores:
+            p95 = cores[max(0, math.ceil(0.95 * len(cores)) - 1)]
+            usage[service] = (p95, max(p[2] for p in points))
+    return usage
+
+
+def dataset_rows(mdir: str, spec: dict) -> int | None:
+    """Rows over all ranks: from the run manifest, or the rank files of older runs."""
+    manifest = os.path.join(mdir, "run_manifest.json")
+    if os.path.isfile(manifest):
+        with open(manifest) as fh:
+            return json.load(fh).get("rows_used")
+    rows = 0
+    for path in glob.glob(os.path.join(mdir, spec["rank_json"])):
+        with open(path) as fh:
+            rank_run = json.load(fh)
+        rows += rank_run.get("run", rank_run).get("dataset_size", 0)
+    return rows or None
 
 
 def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
@@ -181,6 +300,16 @@ def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
         cfg.objectives.add(str(run[spec["final_objective"]]))
     if cfg.condition != "baseline2":
         cfg.same_model.append(len(finals) == 1)
+    total_rows = dataset_rows(mdir, spec)
+    if total_rows and float(row["wall_s"]) > 0:
+        cfg.throughputs.append(total_rows / float(row["wall_s"]))
+    add_resources(cfg, os.path.join(run_dir, row["name"]))
+    drivers = driver_usage(os.path.join(run_dir, row["name"]))
+    if int(row["np"]) == 1:  # the worker containers are idle
+        drivers = {k: v for k, v in drivers.items() if k == "mpi-root"}
+    if len(drivers) == int(row["np"]):
+        cfg.driver_cpu.append(st.mean(cpu for cpu, _ in drivers.values()))
+        cfg.driver_mem.append(max(mem for _, mem in drivers.values()))
 
 
 def summarize(run_dirs: list[str], include_pilot: bool = False) -> list[Config]:
@@ -214,7 +343,7 @@ def _param_key(param: str) -> tuple[int, str]:
 
 def to_row(c: Config) -> dict[str, object]:
     def r(x: float | None, nd: int) -> object:
-        return "" if x is None else round(x, nd)
+        return "" if x is None else round(x, nd or None)
 
     iter_mean = _mean(c.iters)
     sync_mean = _mean(c.sync)
@@ -238,6 +367,13 @@ def to_row(c: Config) -> dict[str, object]:
         "sync_s": r(sync_mean, 3),
         "iter_s": r(iter_mean, 3),
         "sync_pct": r(None if not iter_mean else 100.0 * sync_mean / iter_mean, 1),
+        "rows_per_s": r(_mean(c.throughputs), 0),
+        "cpu_root_pct": r(_mean(c.cpu_root), 1),
+        "cpu_worker_pct": r(_mean(c.cpu_worker), 1),
+        "mem_root_mb": r(max(c.mem_root, default=None), 0),
+        "mem_worker_mb": r(max(c.mem_worker, default=None), 0),
+        "driver_cpu_p95": r(_mean(c.driver_cpu), 2),
+        "driver_mem_mb": r(max(c.driver_mem, default=None), 0),
         "iterations": ",".join(map(str, c.iterations)),
         "all_converged": all(c.converged) if c.converged else "",
         "same_model_all_ranks": all(c.same_model) if c.same_model else "",
@@ -249,7 +385,7 @@ def print_table(rows: list[dict[str, object]]) -> None:
     head = (
         f"{'workload':8} {'cell':4} {'condition':9} {'param':7} {'reps':>4} {'fail':>4} {'wall_s':>13} "
         f"{'app_s':>15} {'startup':>7} {'setup':>7} | {'spark':>6} {'loss':>6} {'sync':>6} "
-        f"{'iter':>6} {'sync%':>5} | {'iters':10} {'conv':5} {'same':5} objective"
+        f"{'iter':>6} {'sync%':>5} | {'rows/s':>8} {'cpu% r/w':>11} {'memMB r/w':>13} | {'iters':10} {'conv':5} {'same':5} objective"
     )
     print(head)
     for x in rows:
@@ -259,7 +395,9 @@ def print_table(rows: list[dict[str, object]]) -> None:
             f"{str(x['app_s_mean']) + '±' + str(x['app_s_std']):>15} "
             f"{x['startup_s_mean']!s:>7} {x['setup_s_mean']!s:>7} | "
             f"{x['spark_s']!s:>6} {x['loss_s']!s:>6} {x['sync_s']!s:>6} {x['iter_s']!s:>6} "
-            f"{x['sync_pct']!s:>5} | {x['iterations']:10} {x['all_converged']!s:5} "
+            f"{x['sync_pct']!s:>5} | {x['rows_per_s']!s:>8} "
+            f"{str(x['cpu_root_pct']) + '/' + str(x['cpu_worker_pct']):>11} "
+            f"{str(x['mem_root_mb']) + '/' + str(x['mem_worker_mb']):>13} | {x['iterations']:10} {x['all_converged']!s:5} "
             f"{x['same_model_all_ranks']!s:5} {x['final_objective']}"
         )
 

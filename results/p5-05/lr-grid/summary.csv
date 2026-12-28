@@ -1,7 +1,7 @@
-workload,cell,param,np,reps,failed,wall_s_mean,wall_s_std,app_s_mean,app_s_std,startup_s_mean,setup_s_mean,spark_s,loss_s,sync_s,iter_s,sync_pct,iterations,all_converged,same_model_all_ranks,final_objective
-logreg,A,f10,3,3,0,99.7,0.6,96.14,0.3,3.53,15.58,1.337,1.411,0.129,2.877,4.5,"28,28,28",True,True,0.65660869
-logreg,B,f10,5,3,0,131.7,2.1,128.58,2.19,3.09,26.49,1.626,1.725,0.295,3.646,8.1,"28,28,28",True,True,0.65660869
-logreg,A,f50,3,3,0,38.0,0.0,35.53,0.28,2.47,12.1,0.408,0.356,0.073,0.837,8.7,"28,28,28",True,True,0.65563113
-logreg,B,f50,5,3,0,62.3,1.2,59.12,1.05,3.21,22.6,0.589,0.5,0.216,1.304,16.5,"28,28,28",True,True,0.65563113
-logreg,A,f200,3,3,0,27.3,0.6,24.68,0.39,2.66,11.54,0.254,0.172,0.043,0.469,9.2,"28,28,28",True,True,0.65547927
-logreg,B,f200,5,3,0,48.3,0.6,45.17,0.44,3.16,21.34,0.417,0.26,0.174,0.851,20.5,"28,28,28",True,True,0.65547927
+workload,cell,condition,param,np,reps,failed,wall_s_mean,wall_s_std,app_s_mean,app_s_std,startup_s_mean,setup_s_mean,spark_s,loss_s,sync_s,iter_s,sync_pct,rows_per_s,cpu_root_pct,cpu_worker_pct,mem_root_mb,mem_worker_mb,driver_cpu_p95,driver_mem_mb,iterations,all_converged,same_model_all_ranks,final_objective
+logreg,A,control,f10,3,3,0,99.7,0.6,96.14,0.3,3.53,15.58,1.337,1.411,0.129,2.877,4.5,10847,92.7,92.5,1110,1001,,,"28,28,28",True,True,0.65660869
+logreg,B,control,f10,5,3,0,131.7,2.1,128.58,2.19,3.09,26.49,1.626,1.725,0.295,3.646,8.1,8212,58.1,98.0,967,1651,,,"28,28,28",True,True,0.65660869
+logreg,A,control,f50,3,3,0,38.0,0.0,35.53,0.28,2.47,12.1,0.408,0.356,0.073,0.837,8.7,5773,87.2,86.6,1144,1225,,,"28,28,28",True,True,0.65563113
+logreg,B,control,f50,5,3,0,62.3,1.2,59.12,1.05,3.21,22.6,0.589,0.5,0.216,1.304,16.5,3520,65.6,95.7,947,1577,,,"28,28,28",True,True,0.65563113
+logreg,A,control,f200,3,3,0,27.3,0.6,24.68,0.39,2.66,11.54,0.254,0.172,0.043,0.469,9.2,2016,86.1,83.1,1185,1229,,,"28,28,28",True,True,0.65547927
+logreg,B,control,f200,5,3,0,48.3,0.6,45.17,0.44,3.16,21.34,0.417,0.26,0.174,0.851,20.5,1140,67.4,94.9,1035,1568,,,"28,28,28",True,True,0.65547927
