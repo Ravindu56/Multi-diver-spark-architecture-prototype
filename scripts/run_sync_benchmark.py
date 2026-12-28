@@ -173,11 +173,10 @@ def build_command(
         cmd += ["bash", wrapper_path]
     cmd += [python]
     if spec.mode == M3_MODE:
-        # NOTE: verify the module's argparse via --help before enabling;
-        # the M3 runner is a standalone entry point, not main_mpi dispatch.
+        # M3 is a standalone entry point, not main_mpi dispatch; rank 0 also computes.
         cmd += [
             "-m",
-            "mpj_spark.applications.logreg.allreduce",
+            "mpj_spark.applications.logreg.cli",
             "--input",
             input_path,
             "--epochs",

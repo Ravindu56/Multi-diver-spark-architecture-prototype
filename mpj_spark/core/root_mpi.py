@@ -455,7 +455,9 @@ def run_root_mpi(
         if app == "wordcount":
             from mpj_spark.applications.baseline_spark import run_baseline
 
-            _, baseline_timing = run_baseline(input_file, num_workers, cores_override)
+            _, baseline_timing = run_baseline(
+                input_file, num_workers, cores_override, baseline_threads=baseline_threads
+            )
         elif app == "kmeans":
             from mpj_spark.applications.baseline_kmeans import run_baseline_kmeans
 

@@ -59,7 +59,7 @@ class TestCommandBuilder:
     def test_m3_uses_standalone_module_entry(self):
         spec = build_run_plan([M3_MODE], [2], ["homogeneous"], "out")[0]
         cmd = build_command(spec, "data.csv", 10, 10, python="python")
-        assert "mpj_spark.applications.logreg.allreduce" in cmd
+        assert "mpj_spark.applications.logreg.cli" in cmd
         assert "--sync-mode" not in cmd
 
     def test_rankfile_included_when_selected(self):
