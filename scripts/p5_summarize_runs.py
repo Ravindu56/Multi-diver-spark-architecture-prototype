@@ -21,6 +21,8 @@ Per configuration it reports:
     mean over the 1 s vmstat samples of the whole run (startup and load included)
   - mem_root_mb, mem_worker_mb    peak guest memory in use without buffers and page cache
     (operating system included), the highest over reps and, for workers, over VMs
+  - driver_cpu_p95   p95 of a driver container's CPU use in cores, mean over drivers
+  - driver_mem_mb    peak container memory without inactive page cache, highest driver
 
 Resource columns are empty when a run has no usable VM samples. The root VM is the first
 one in the runner's VMS list, which is also the order in mem-before.txt.
@@ -41,6 +43,7 @@ import argparse
 import csv
 import glob
 import json
+import math
 import os
 import statistics as st
 import sys
@@ -100,6 +103,8 @@ CSV_FIELDS = [
     "cpu_worker_pct",
     "mem_root_mb",
     "mem_worker_mb",
+    "driver_cpu_p95",
+    "driver_mem_mb",
     "iterations",
     "all_converged",
     "same_model_all_ranks",
@@ -130,6 +135,8 @@ class Config:
     cpu_worker: list[float] = field(default_factory=list)
     mem_root: list[float] = field(default_factory=list)
     mem_worker: list[float] = field(default_factory=list)
+    driver_cpu: list[float] = field(default_factory=list)
+    driver_mem: list[float] = field(default_factory=list)
     failed: int = 0
 
 
@@ -205,6 +212,33 @@ def add_resources(cfg: Config, sample_dir: str) -> None:
     cfg.mem_worker.append(max(w[1] for w in workers))
 
 
+def driver_usage(sample_dir: str) -> dict[str, tuple[float, float]]:
+    """{service: (p95 CPU cores, peak MB)} from the container-<ip>.log files."""
+    series: dict[str, list[tuple[float, float, float]]] = {}
+    for path in glob.glob(os.path.join(sample_dir, "container-*.log")):
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) != 6 or not parts[2].isdigit():
+                    continue
+                t, name, cpu_us, mem, _anon, inactive = parts
+                service = name.split(".")[0].removeprefix("mpj_")
+                used_mb = (int(mem) - int(inactive)) / 2**20
+                series.setdefault(service, []).append((float(t), int(cpu_us) / 1e6, used_mb))
+    usage = {}
+    for service, points in series.items():
+        points.sort()
+        cores = sorted(
+            (c1 - c0) / (t1 - t0)
+            for (t0, c0, _), (t1, c1, _) in zip(points, points[1:], strict=False)
+            if t1 > t0
+        )
+        if cores:
+            p95 = cores[max(0, math.ceil(0.95 * len(cores)) - 1)]
+            usage[service] = (p95, max(p[2] for p in points))
+    return usage
+
+
 def dataset_rows(mdir: str, spec: dict) -> int | None:
     """Rows over all ranks: from the run manifest, or the rank files of older runs."""
     manifest = os.path.join(mdir, "run_manifest.json")
@@ -270,6 +304,12 @@ def add_run(cfg: Config, run_dir: str, row: dict[str, str]) -> None:
     if total_rows and float(row["wall_s"]) > 0:
         cfg.throughputs.append(total_rows / float(row["wall_s"]))
     add_resources(cfg, os.path.join(run_dir, row["name"]))
+    drivers = driver_usage(os.path.join(run_dir, row["name"]))
+    if int(row["np"]) == 1:  # the worker containers are idle
+        drivers = {k: v for k, v in drivers.items() if k == "mpi-root"}
+    if len(drivers) == int(row["np"]):
+        cfg.driver_cpu.append(st.mean(cpu for cpu, _ in drivers.values()))
+        cfg.driver_mem.append(max(mem for _, mem in drivers.values()))
 
 
 def summarize(run_dirs: list[str], include_pilot: bool = False) -> list[Config]:
@@ -332,6 +372,8 @@ def to_row(c: Config) -> dict[str, object]:
         "cpu_worker_pct": r(_mean(c.cpu_worker), 1),
         "mem_root_mb": r(max(c.mem_root, default=None), 0),
         "mem_worker_mb": r(max(c.mem_worker, default=None), 0),
+        "driver_cpu_p95": r(_mean(c.driver_cpu), 2),
+        "driver_mem_mb": r(max(c.driver_mem, default=None), 0),
         "iterations": ",".join(map(str, c.iterations)),
         "all_converged": all(c.converged) if c.converged else "",
         "same_model_all_ranks": all(c.same_model) if c.same_model else "",

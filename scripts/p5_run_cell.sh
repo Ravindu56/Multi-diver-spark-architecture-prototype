@@ -10,6 +10,7 @@
 # A failed pilot marks the configuration infeasible and skips its remaining reps.
 # No automatic retries: failed runs keep their logs and are excluded from timing.
 # Per run, for the host and each VM: vmstat-*.log and psi-*.log (1 s samples),
+# container-<ip>.log (1 s CPU and memory counters of each driver container),
 # mem-before.txt / mem-after.txt (free -m, nproc), stack-before/after.txt (task states).
 # LogReg runs through mpj_spark.applications.logreg.cli (added for #30); hand-run it once
 # in Cell A before leaving the runner unattended.
@@ -85,19 +86,25 @@ ROOT='docker exec $(docker ps -q -f name=mpj_mpi-root | head -1)'
 # The trailing p5-psi-sampler argument names the process so stop_samplers can find it.
 PSI_LOOP='if [ -r /proc/pressure/memory ]; then while :; do t=$(date +%s); for r in cpu memory io; do sed "s/^/$t $r /" /proc/pressure/$r; done; sleep 1; done; else echo "PSI unavailable: /proc/pressure not readable"; fi'
 
+# Counters of every mpj container on a VM, once per second (cgroup v2). Each line is
+# "<epoch_s> <container> <cpu_usage_us> <memory_bytes> <anon_bytes> <inactive_file_bytes>".
+# Shell builtins only, so that sampling does not load the VM. No single quotes inside.
+CGROUP_LOOP='CG=${CG:-/sys/fs/cgroup/system.slice}; c=$(docker ps --no-trunc -f name=mpj_ --format "{{.ID}} {{.Names}}"); while :; do while read -r i n; do p=$CG/docker-$i.scope; [ -r $p/cpu.stat ] || { echo "cgroup unavailable: $p"; continue; }; while read -r k v; do [ $k = usage_usec ] && u=$v; done < $p/cpu.stat; read -r m < $p/memory.current; while read -r k v; do case $k in anon) a=$v;; inactive_file) f=$v;; esac; done < $p/memory.stat; echo "$EPOCHREALTIME $n $u $m $a $f"; done <<< "$c"; sleep 1; done'
+
 start_samplers() {
   vmstat -t 1 > "$1/vmstat-host.log" 2>&1 & HOSTPID=$!
   bash -c "$PSI_LOOP" p5-psi-sampler > "$1/psi-host.log" 2>&1 & HOSTPSI=$!
   for ip in $VMS; do
     ssh -n $SSHU@$ip "timeout $TMO vmstat -t 1" > "$1/vmstat-$ip.log" 2>&1 &
     ssh -n $SSHU@$ip "timeout $TMO bash -c '$PSI_LOOP' p5-psi-sampler" > "$1/psi-$ip.log" 2>&1 &
+    ssh -n $SSHU@$ip "timeout $TMO bash -c '$CGROUP_LOOP' p5-cgroup-sampler" > "$1/container-$ip.log" 2>&1 &
   done
 }
 stop_samplers() {
   kill $HOSTPID $HOSTPSI 2>/dev/null
   # [r] keeps the pattern from matching the remote shell that runs this pkill.
   for ip in $VMS; do
-    ssh -n $SSHU@$ip 'pkill -u $USER -x vmstat; pkill -u $USER -f "p5-psi-sample[r]"' 2>/dev/null
+    ssh -n $SSHU@$ip 'pkill -u $USER -x vmstat; pkill -u $USER -f "p5-(psi|cgroup)-sample[r]"' 2>/dev/null
   done
   wait 2>/dev/null
 }

@@ -248,3 +248,23 @@ def test_manifest_rows_win_and_missing_samples_leave_blanks(tmp_path):
     row = sr.to_row(sr.summarize([str(d)])[0])
     assert row["rows_per_s"] == 100
     assert row["cpu_root_pct"] == row["cpu_worker_pct"] == row["mem_worker_mb"] == ""
+
+
+def test_driver_container_usage(tmp_path):
+    d = _sampled_run(tmp_path)
+    mb = 2**20
+
+    def log(node, service, cores, mem_mb):
+        lines = [
+            f"{100 + i}.5 mpj_{service}.1.abc {int(i * cores * 1e6)} {mem_mb * mb} 1 {100 * mb}\n"
+            for i in range(5)
+        ]
+        (d / "a" / f"container-{node}.log").write_text("cgroup unavailable: x\n" + "".join(lines))
+
+    log("root", "mpi-root", 1.0, 700)
+    log("w1", "mpi-worker-1", 2.0, 900)
+    row = sr.to_row(sr.summarize([str(d)])[0])
+    assert row["driver_cpu_p95"] == ""  # one of three drivers has no samples
+    log("w2", "mpi-worker-2", 1.5, 800)
+    row = sr.to_row(sr.summarize([str(d)])[0])
+    assert (row["driver_cpu_p95"], row["driver_mem_mb"]) == (1.5, 800)

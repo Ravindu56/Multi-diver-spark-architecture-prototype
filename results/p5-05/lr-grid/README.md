@@ -31,6 +31,7 @@ time; sync as % of epoch time; epochs per rep; convergence; whether every rank e
 the same model; final global loss. `rows_per_s` is dataset rows over wall time. The `cpu_*` and
 `mem_*` columns come from the 1 s vmstat samples of each VM: busy vCPU share over the whole run,
 and peak guest memory without page cache, operating system included.
+The `driver_*` columns are empty: these runs predate the per-container samples.
 `sync_time_s` there covers MPI calls only and `loss_time_s` is the Spark loss pass (the
 timing fix in f663536; see `docs/measurement_notes.md`, caveat 9). All three VMs share one
 laptop: these are co-location results, not multi-host scale-out or networked sync cost.
